@@ -1,0 +1,97 @@
+too trivial   10_cover
+              - 98% of the anomalies are caught by a simple rarity rule
+              - column 0 alone separates the remaining anomalies (AUC 0.98)
+              - 48 test anomalies (needs 100)
+usable        11_donors
+too small     13_fraud
+              - 63 test anomalies (needs 100)
+too small     14_glass
+              - 82 held-out normals (needs 800)
+              - 9 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+too trivial   16_http
+              - 100% of the anomalies are caught by a simple rarity rule
+              - 0 test anomalies (needs 100)
+              - 95% of the anomalies equal a normal row: these columns cannot tell the classes apart
+too small     18_Ionosphere
+              - 90 held-out normals (needs 800)
+              - 45 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+usable        19_landsat
+too small     20_letter
+              - 600 held-out normals (needs 800)
+              - 79 test anomalies (needs 100)
+too small     21_Lymphography
+              - 57 held-out normals (needs 800)
+              - 6 test anomalies (needs 100)
+              - 83% of the anomalies carry a category value that no normal has
+usable        22_magic.gamma
+usable        23_mammography
+too trivial   25_musk
+              - 100% of the anomalies are caught by a simple rarity rule
+              - 0 test anomalies (needs 100)
+too trivial   26_optdigits
+              - column 36 alone separates the remaining anomalies (AUC 0.96)
+too small     27_PageBlocks
+              - 98 test anomalies (needs 100)
+too small     28_pendigits
+              - 76 test anomalies (needs 100)
+too small     29_Pima
+              - 200 held-out normals (needs 800)
+usable        30_satellite
+too trivial   31_satimage-2
+              - 100% of the anomalies are caught by a simple rarity rule
+              - 0 test anomalies (needs 100)
+too trivial   32_shuttle
+              - 100% of the anomalies are caught by a simple rarity rule
+              - 0 test anomalies (needs 100)
+usable        33_skin
+usable        35_SpamBase
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+too small     36_speech
+              - 61 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+too small     37_Stamps
+              - 124 held-out normals (needs 800)
+              - 13 test anomalies (needs 100)
+              - the easy share depends on the cutoff: 0% at half, 90% at double
+too trivial   38_thyroid
+              - 90% of the anomalies are caught by a simple rarity rule
+              - 9 test anomalies (needs 100)
+too small     39_vertebral
+              - 84 held-out normals (needs 800)
+              - 29 test anomalies (needs 100)
+too small     40_vowels
+              - 563 held-out normals (needs 800)
+              - 30 test anomalies (needs 100)
+too small     41_Waveform
+              - 89 test anomalies (needs 100)
+too small     42_WBC
+              - 86 held-out normals (needs 800)
+              - 10 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+              - the easy share depends on the cutoff: 0% at half, 70% at double
+              - 100% of the anomalies carry a category value that no normal has
+too small     43_WDBC
+              - 143 held-out normals (needs 800)
+              - 10 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+usable        44_Wilt
+too small     45_wine
+              - 48 held-out normals (needs 800)
+              - 10 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+              - 70% of the anomalies carry a category value that no normal has
+too small     46_WPBC
+              - 61 held-out normals (needs 800)
+              - 31 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+too small     47_yeast
+              - 389 held-out normals (needs 800)
+too small     6_cardio
+              - 659 held-out normals (needs 800)
+              - 54 test anomalies (needs 100)
+              - the easy share depends on the cutoff: 0% at half, 82% at double
+usable        8_celeba
+SAME DATA     30_satellite and 31_satimage-2 share 100% of the smaller table's rows
+9 of 35 usable

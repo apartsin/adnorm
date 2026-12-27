@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adnorm"
+description = "Normalize anomaly-detection datasets before measuring anything on them"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "Alexander Apartsin"}]
+dependencies = ["numpy", "scikit-learn", "pandas"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/apartsin/adnorm"
+
+[project.scripts]
+adnorm = "adnorm.cli:main"
+
+[tool.setuptools]
+packages = ["adnorm"]
+
+[tool.setuptools.dynamic]
+version = {attr = "adnorm.core.__version__"}

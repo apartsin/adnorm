@@ -1,0 +1,179 @@
+"""normalize: from a raw labeled table to a checked anomaly-detection task, before any method is measured."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .rules import EasyRule, cap_copies, first_rows, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, useless_columns
+
+__version__ = "0.1.0"
+VERDICTS = ("usable", "too trivial", "too small", "broken")
+
+
+@dataclass
+class Task:
+    """Train and validation hold normals only; the test part holds normals (0) and anomalies (1)."""
+    X_train: np.ndarray
+    X_val: np.ndarray
+    X_test: np.ndarray
+    y_test: np.ndarray
+    report: dict = field(default_factory=dict)
+
+    @property
+    def verdict(self): return self.report["verdict"]
+
+    @property
+    def usable(self): return self.verdict == "usable"
+
+    @property
+    def test_normals(self): return self.X_test[self.y_test == 0]
+
+    @property
+    def test_anomalies(self): return self.X_test[self.y_test == 1]
+
+    def fingerprint(self):
+        h = hashlib.sha256()
+        for a in (self.X_train, self.X_val, self.X_test, self.y_test): h.update(str(a.shape).encode()); h.update(np.ascontiguousarray(a))
+        return h.hexdigest()
+
+    def save(self, path):
+        np.savez_compressed(path, X_train=self.X_train, X_val=self.X_val, X_test=self.X_test, y_test=self.y_test, report=json.dumps(self.report))
+
+    @classmethod
+    def load(cls, path):
+        with np.load(path, allow_pickle=False) as z: return cls(z["X_train"], z["X_val"], z["X_test"], z["y_test"], json.loads(str(z["report"])))
+
+
+def verify(task, max_rate=0.5, match="exact"):
+    """Check a finished task from its arrays alone. Returns the broken guarantees; an empty list means that all hold."""
+    P = [task.X_train, task.X_val, task.test_normals, task.test_anomalies]; bad = []
+    if not all(np.isfinite(p).all() for p in P): bad.append("missing or infinite values")
+    tr, va, te, an = (set(i.tolist()) for i in row_ids(*P, match=match))
+    if (tr & va) or (tr & te) or (va & te): bad.append("a normal row occurs in two parts")
+    if an & (tr | va | te): bad.append("an anomaly equals a normal row")
+    if len(an) < len(P[3]): bad.append("repeated anomalies")
+    if len(P[3]) > max_rate * (len(P[3]) + len(P[2])) + 1e-9: bad.append("anomaly rate above the cap")
+    return bad
+
+
+PRESETS = {
+    "default": {},
+    # the released ADReal benchmark, bit for bit: float32 identity, copies of normals kept, conflicts checked after subsampling
+    "adreal": dict(match="adreal", normal_copies="keep", missing="zero", drop_columns=False, conflicts_in="sample", max_one_feature_auc=None),
+}
+
+
+def normalize(X, y, preset="default", **options):
+    """Clean, split and judge one dataset. Returns a Task; `task.verdict` says whether to use it, `task.report` why.
+
+    X: numeric table. y: 0 = normal, 1 = anomaly.
+    match            'exact' (default) or 'adreal' (float32, six decimals): when two rows count as identical
+    missing          'median' (default), 'zero' or 'error': NaN and infinity
+    drop_columns     True: drop constant columns and exact copies of a column
+    normal_copies    'collapse' (default): one row per distinct normal; 'cap': no row above max_row_share; 'keep'
+    easy             'drop' (default): remove anomalies that a simple rarity rule flags; 'drop-both': the same rule also
+                     removes held-out normals (two-stage setting); 'keep': only report them
+    easy_fpr         0.05: share of held-out normals the rarity rule may flag, per space
+    max_easy         0.9: 'too trivial' when at least this share of the anomalies is easy
+    max_one_feature_auc  0.95: 'too trivial' when one feature still separates the remaining test set this well (None: off)
+    max_normals      6000 (None: all); max_rate 0.5: cap on the test anomaly rate
+    min_normals      800 held-out normals and min_anomalies 100 test anomalies, otherwise 'too small'
+    seed             split and subsampling of normals; cap_seed: subsampling of anomalies
+    """
+    o = dict(match="exact", missing="median", drop_columns=True, normal_copies="collapse", max_row_share=0.01, easy="drop", easy_fpr=0.05, max_easy=0.9,
+             max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source")
+    if preset not in PRESETS: raise ValueError(f"preset must be one of {sorted(PRESETS)}")
+    o.update(PRESETS[preset]); unknown = set(options) - set(o)
+    if unknown: raise TypeError(f"unknown option: {', '.join(sorted(unknown))}")
+    o.update(options)
+    for k, v in dict(match=("exact", "adreal"), missing=("median", "zero", "error"), normal_copies=("collapse", "cap", "keep"), easy=("drop", "drop-both", "keep"),
+                     conflicts_in=("source", "sample")).items():
+        if o[k] not in v: raise ValueError(f"{k} must be one of {v}")
+    X = np.asarray(X, float); y = np.asarray(y).ravel()
+    if X.ndim != 2 or len(X) != len(y): raise ValueError("X must be a table with one label per row")
+    if not set(np.unique(y).tolist()) <= {0, 1}: raise ValueError("labels must be 0 (normal) and 1 (anomaly)")
+    y = y.astype(int); rem, warn, trivial, small = {}, [], [], []
+    src = {"rows": len(X), "features": X.shape[1], "normals": int((y == 0).sum()), "anomalies": int((y == 1).sum())}
+    if min(src["normals"], src["anomalies"]) == 0: raise ValueError("the data needs both normals and anomalies")
+
+    # 1. values and columns
+    fin = np.isfinite(X); src["missing_values"] = int(fin.size - fin.sum())
+    if src["missing_values"]:
+        if o["missing"] == "error": raise ValueError(f"{src['missing_values']} missing or infinite values")
+        if o["missing"] == "zero": X = np.nan_to_num(X)                          # as in ADReal: infinity becomes the largest float
+        else:
+            X = np.where(fin, X, np.nan)
+            for j in np.flatnonzero(~fin.all(axis=0)): c = X[:, j]; c[np.isnan(c)] = np.nanmedian(c) if fin[:, j].any() else 0.0
+    del fin
+    const, cop = useless_columns(X) if o["drop_columns"] else ([], [])
+    rem["constant_columns"], rem["copied_columns"] = const, cop
+    if len(const) + len(cop) == X.shape[1]: raise ValueError("every column is constant")
+    if const or cop: X = np.delete(X, const + cop, axis=1)
+
+    # 2. label conflicts, 3. repeated anomalies, 4. copies of normals and size
+    pn, pa = np.flatnonzero(y == 0), np.flatnonzero(y == 1); ids = row_ids(X, match=o["match"])[0]; idn, ida = ids[pn], ids[pa]   # positions first: only kept rows are copied
+    src["copied_normal_rows"] = int(len(idn) - len(np.unique(idn))); src["largest_normal_row_share"] = round(largest_share(idn), 4)
+    k = {"collapse": lambda: first_rows(idn), "cap": lambda: cap_copies(idn, o["max_row_share"]), "keep": lambda: np.arange(len(idn))}[o["normal_copies"]]()
+    rem["copied_normals"] = len(idn) - len(k); alln = np.unique(idn); r = np.random.default_rng(o["seed"])
+    if o["max_normals"] and len(k) > o["max_normals"]: k = k[r.choice(len(k), o["max_normals"], replace=False)]
+    pn, idn = pn[k], idn[k]
+    ok = ~np.isin(ida, alln if o["conflicts_in"] == "source" else idn); rem["label_conflicts"] = int((~ok).sum()); pa, ida = pa[ok], ida[ok]
+    k = first_rows(ida) if len(ida) else np.arange(0); rem["repeated_anomalies"] = len(ida) - len(k); Xn, Xa = X[pn], X[pa[k]]; del X
+    if len(np.unique(idn)) < 10: raise ValueError("fewer than 10 distinct normal rows")
+
+    # 5. split
+    p = grouped_split(Xn, idn, seed=o["seed"]); Xtr, Xval, Xtn = (Xn[i] for i in p); idp = [idn[i] for i in p]
+    if len(Xtr) < 2 or len(Xval) + len(Xtn) < 2: raise ValueError("too few distinct normals to split")
+
+    # 6. triviality
+    tri = {"marker_share": round(marker_share(Xn, Xa), 4)}
+    if len(Xa):
+        rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"]); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4)
+        lo, hi = (float(rule.flag(s, o["easy_fpr"] * f).mean()) for f in (0.5, 2)); tri["easy_share_at_half_and_double_cutoff"] = [round(lo, 4), round(hi, 4)]
+        if rule.blind: warn.append("the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured")
+        if hi - lo > 0.5: warn.append(f"the easy share depends on the cutoff: {lo:.0%} at half, {hi:.0%} at double")
+        if m.mean() >= o["max_easy"]: trivial.append(f"{m.mean():.0%} of the anomalies are caught by a simple rarity rule")
+        if o["easy"] != "keep": rem["easy_anomalies"] = int(m.sum()); Xa = Xa[~m]
+        if o["easy"] == "drop-both":
+            mh = rule.flag(rule.held); rem["easy_normals"] = int(mh.sum()); nv = len(Xval)
+            Xval, Xtn, idp[1], idp[2] = Xval[~mh[:nv]], Xtn[~mh[nv:]], idp[1][~mh[:nv]], idp[2][~mh[nv:]]
+
+    # 7. anomaly rate
+    cap = int(len(Xtn) * o["max_rate"] / (1 - o["max_rate"])); rem["by_rate_cap"] = max(0, len(Xa) - cap)
+    if len(Xa) > cap: Xa = Xa[np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False)]
+    auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(const + cop)]
+    tri["one_feature_auc"] = None if np.isnan(auc) else round(auc, 4); tri["best_feature"] = keep[j] if j >= 0 else None
+    if o["max_one_feature_auc"] and auc >= o["max_one_feature_auc"]: trivial.append(f"column {keep[j]} alone separates the remaining anomalies (AUC {auc:.2f})")
+
+    # 8. verdict
+    if len(Xval) + len(Xtn) < o["min_normals"]: small.append(f"{len(Xval) + len(Xtn)} held-out normals (needs {o['min_normals']})")
+    if len(Xa) < o["min_anomalies"]: small.append(f"{len(Xa)} test anomalies (needs {o['min_anomalies']})")
+    for n, i in zip(("training", "validation", "test"), idp):
+        if largest_share(i) > max(0.05, 1.5 / max(len(i), 1)): warn.append(f"one row makes up {largest_share(i):.0%} of the {n} normals")
+    if rem["label_conflicts"] >= 0.5 * src["anomalies"]: warn.append(f"{rem['label_conflicts'] / src['anomalies']:.0%} of the anomalies equal a normal row: these columns cannot tell the classes apart")
+    if tri["marker_share"] >= 0.5: warn.append(f"{tri['marker_share']:.0%} of the anomalies carry a category value that no normal has")
+    f32 = row_ids(*(np.asarray(a, np.float32) for a in (np.vstack([Xtr, Xval, Xtn]), Xa)))
+    n32 = int(np.isin(f32[1], f32[0]).sum()) if o["match"] == "exact" else 0
+    if n32: warn.append(f"{n32} anomalies equal a normal once the data is cast to float32; shift or scale the large columns first")
+    task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)])
+    broken = verify(task, o["max_rate"], o["match"])
+    verdict = "broken" if broken else "too trivial" if trivial else "too small" if small else "usable"
+    task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri,
+                   "task": {"train": len(Xtr), "validation": len(Xval), "test_normals": len(Xtn), "test_anomalies": len(Xa), "features": Xtr.shape[1]},
+                   "options": {"preset": preset, **o}, "adnorm": __version__, "fingerprint": task.fingerprint()}
+    return task
+
+
+def check_split(X_train, X_test, y_test, y_train=None):
+    """Audit a benchmark's own split without changing it: counts of leaked rows, conflicts, repeats and dominant rows."""
+    X_train, X_test = np.asarray(X_train, float), np.asarray(X_test, float); y_test = np.asarray(y_test).ravel().astype(int)
+    y_train = np.zeros(len(X_train), int) if y_train is None else np.asarray(y_train).ravel().astype(int)
+    a, b = row_ids(X_train, X_test); n, an = b[y_test == 0], b[y_test == 1]; normals = np.r_[a[y_train == 0], n]
+    return {"test_normals": len(n), "test_anomalies": len(an), "anomalies_in_training": int((y_train == 1).sum()),
+            "test_normals_also_in_training": int(np.isin(n, a).sum()), "test_anomalies_also_in_training": int(np.isin(an, a).sum()),
+            "anomalies_equal_to_a_normal": int(np.isin(an, normals).sum()), "repeated_test_anomalies": len(an) - len(np.unique(an)),
+            "largest_row_share_train": round(largest_share(a), 4), "largest_row_share_test_normals": round(largest_share(n), 4),
+            "one_feature_auc": round(one_feature_auc(X_test[y_test == 0], X_test[y_test == 1])[0], 4)}
