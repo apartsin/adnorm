@@ -9,7 +9,7 @@ import numpy as np
 
 from .rules import EasyRule, cap_copies, first_rows, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, useless_columns
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 
 
@@ -78,7 +78,8 @@ def normalize(X, y, preset="default", **options):
                      removes held-out normals (two-stage setting); 'keep': only report them
     easy_fpr         0.05: share of held-out normals the rarity rule may flag, per space
     max_easy         0.9: 'too trivial' when at least this share of the anomalies is easy
-    max_one_feature_auc  0.95: 'too trivial' when one feature still separates the remaining test set this well (None: off)
+    max_one_feature_auc  0.95: 'too trivial' when one column, or one axis after a PCA rotation, still separates the
+                     remaining test set this well (None: off)
     max_normals      6000 (None: all); max_rate 0.5: cap on the test anomaly rate
     min_normals      800 held-out normals and min_anomalies 100 test anomalies, otherwise 'too small'
     seed             split and subsampling of normals; cap_seed: subsampling of anomalies
@@ -146,6 +147,9 @@ def normalize(X, y, preset="default", **options):
     if len(Xa) > cap: Xa = Xa[np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False)]
     auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(const + cop)]
     tri["one_feature_auc"] = None if np.isnan(auc) else round(auc, 4); tri["best_feature"] = keep[j] if j >= 0 else None
+    if len(Xa) and rule.proj:                                            # the same check on the axes of the PCA rotation
+        ax, a = one_feature_auc(rule.proj(np.vstack([Xval, Xtn])), rule.proj(Xa)); tri["one_axis_auc"] = None if np.isnan(ax) else round(ax, 4)
+        if o["max_one_feature_auc"] and ax >= o["max_one_feature_auc"]: trivial.append(f"principal component {a} alone separates the remaining anomalies (AUC {ax:.2f})")
     if o["max_one_feature_auc"] and auc >= o["max_one_feature_auc"]: trivial.append(f"column {keep[j]} alone separates the remaining anomalies (AUC {auc:.2f})")
 
     # 8. verdict

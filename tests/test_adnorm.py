@@ -62,6 +62,14 @@ def test_trivial_datasets_are_rejected(data):
     assert normalize(np.column_stack([X, gap]), lab(N, A), easy="keep", max_one_feature_auc=None, max_easy=1.1).usable
 
 
+def test_one_axis_after_rotation_is_rejected():
+    r = np.random.default_rng(5); n, a = 9000, 900; s = np.r_[r.normal(0, 3, n), r.normal(0, 3, a)]; Z = r.normal(size=(n + a, D)); e = np.r_[r.choice([-1, 1], n), np.zeros(a)] + r.normal(0, .15, n + a)
+    Z[:, 0] = s; Z[:, 1] = 2 * e; Q = np.linalg.qr(r.normal(size=(D, D)))[0]; X, y = Z @ Q, np.r_[np.zeros(n), np.ones(a)].astype(int)   # solved by one rotated axis, by no column
+    t = normalize(X, y, easy="keep"); v = t.report["triviality"]; print(v)
+    assert v["one_feature_auc"] < 0.95 <= v["one_axis_auc"] and t.verdict == "too trivial" and "principal component" in t.report["reasons"][-1]
+    assert normalize(X, y).verdict == "too trivial"
+
+
 def test_noise_is_not_called_trivial():
     r = np.random.default_rng(3); N, A = r.normal(size=(3000, 400)), r.normal(size=(150, 400))   # many features, few anomalies: chance must not look like signal
     t = normalize(np.vstack([N, A]), lab(N, A), easy="keep"); assert t.report["triviality"]["one_feature_auc"] < 0.65 and t.usable

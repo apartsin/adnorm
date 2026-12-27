@@ -34,7 +34,8 @@ too trivial   26_optdigits
               - column 36 alone separates the remaining anomalies (AUC 0.96)
 too small     27_PageBlocks
               - 98 test anomalies (needs 100)
-too small     28_pendigits
+too trivial   28_pendigits
+              - principal component 0 alone separates the remaining anomalies (AUC 0.96)
               - 76 test anomalies (needs 100)
 too small     29_Pima
               - 200 held-out normals (needs 800)
@@ -45,7 +46,8 @@ too trivial   31_satimage-2
 too trivial   32_shuttle
               - 100% of the anomalies are caught by a simple rarity rule
               - 0 test anomalies (needs 100)
-usable        33_skin
+too trivial   33_skin
+              - principal component 1 alone separates the remaining anomalies (AUC 0.97)
 usable        35_SpamBase
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
 too small     36_speech
@@ -94,4 +96,4 @@ too small     6_cardio
               - the easy share depends on the cutoff: 0% at half, 82% at double
 usable        8_celeba
 SAME DATA     30_satellite and 31_satimage-2 share 100% of the smaller table's rows
-9 of 35 usable
+8 of 35 usable

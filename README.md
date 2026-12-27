@@ -55,7 +55,7 @@ and why). It also names datasets that hold the same rows under two names.
 
 ## Example: 35 ADBench tables
 
-Run with the default options on 35 classical tables of the ADBench collection, `adnorm` finds 9 usable, 7 too trivial and 19
+Run with the default options on 35 classical tables of the ADBench collection, `adnorm` finds 8 usable, 9 too trivial and 18
 too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule catches every anomaly. It also reports that
 `satellite` and `satimage-2` hold the same data. The full output is in `examples/`.
 
@@ -68,12 +68,13 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 4. **Repeated anomalies** are counted once.
 5. **Split:** at most 6,000 normals, 60/20/20 into train, validation and test. No row occurs in two parts. All anomalies go to
    the test part.
-6. **Easy anomalies** are removed. An anomaly is easy when its rarest feature value, or its rarest principal component,
-   is rarer than that of 95% of the held-out normals. `easy="keep"` only reports them; `easy="drop-both"` also removes the normals the rule flags, as in
+6. **Easy anomalies** are removed: those that a simple threshold catches on one column, or on one axis after a PCA rotation.
+   The rule measures how far a value lies in the tail, or in an empty gap, of the training normals, and takes the rarest
+   column (or axis) of each row. The threshold lets 5% of the held-out normals through; no anomaly is used to set it. `easy="keep"` only reports them; `easy="drop-both"` also removes the normals the rule flags, as in
    a two-stage system.
 7. **Anomaly rate** in the test part is capped at 50%.
-8. **Verdict.** *Too trivial*: at least 90% of the anomalies were easy, or one column alone still separates the remaining ones
-   with ROC-AUC of at least 0.95. The column is chosen on one half of the rows and scored on the other, so many columns
+8. **Verdict.** *Too trivial*: at least 90% of the anomalies were easy, or one column, or one axis after a PCA rotation, still separates
+   the remaining ones with ROC-AUC of at least 0.95. The column is chosen on one half of the rows and scored on the other, so many columns
    and few anomalies do not look trivial by chance. *Too small*: fewer than 800 held-out normals or 100 test anomalies.
 9. **Final check:** the guarantees are tested again from the finished arrays (`verify(task)`).
 
@@ -90,7 +91,7 @@ output. The same input and options give the same task.
 
 * Removing easy anomalies is a choice about what to measure: the cases a simple rule misses. Say so when you report results.
   With `easy="keep"` you measure the full mix.
-* The one-column check uses labels, and only to reject whole datasets.
+* The one-column and one-axis check uses labels, and only to reject whole datasets.
 * Rows are compared exactly. If your data was rounded or rescaled between copies, near-copies stay.
 * `adnorm` does not scale features. Fit any scaler on `X_train`.
 * Text columns in a `.csv` become integer codes. Encode them yourself if the order matters to your method.
