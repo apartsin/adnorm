@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "adnorm"
 description = "Normalize anomaly-detection datasets before measuring anything on them"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "Alexander Apartsin"}]
 dependencies = ["numpy", "scikit-learn", "pandas"]

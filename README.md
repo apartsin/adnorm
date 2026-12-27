@@ -26,7 +26,7 @@ No step looks at the score of any detector, so the result does not favor a metho
 pip install git+https://github.com/apartsin/adnorm
 ```
 
-Needs Python 3.9 or later, numpy, scikit-learn and pandas.
+Needs Python 3.10 or later, numpy, scikit-learn and pandas.
 
 ## Use
 
