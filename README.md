@@ -4,8 +4,12 @@
 
 Many public anomaly-detection datasets cannot support a conclusion as they are. Rows repeat, the same row is labeled both
 normal and anomalous, training rows return in the test set, and on some datasets one column gives every anomaly away, so
-every method looks good. `adnorm` removes what can be removed, splits the data without leakage, and gives each dataset one
-of four verdicts:
+every method looks good. `adnorm` cleans at two levels:
+
+* **It drops data points:** copies of a row, anomalies identical to a normal row, repeated anomalies, and easy anomalies that a
+  simple rule already catches. It then splits the rest so that no row is in both training and test data.
+* **It drops datasets:** those that are still too trivial, too small or broken. Run on a folder, it writes only the usable
+  datasets and lists every dropped one with the reason.
 
 | Verdict | Meaning |
 |---|---|
