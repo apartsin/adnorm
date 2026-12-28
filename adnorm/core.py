@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .flags import anomaly_diversity, id_columns, subject_columns
+from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, useless_columns
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 
 
@@ -75,6 +75,8 @@ def normalize(X, y, preset="default", columns=None, **options):
     missing          'median' (default), 'zero' or 'error': NaN and infinity
     drop_columns     True: drop constant columns and exact copies of a column
     id_columns       'warn' (default): name the columns that look like identifiers; 'drop': also remove them, before rows are compared
+    leaks            'warn' (default): name columns that give the label away, because each of their values belongs to one subject with one
+                     label, or because two of them together compute it; 'drop': also remove them, before rows are compared; 'ignore'
     diversity        True: describe how varied the remaining anomalies are (report only)
     normal_copies    'collapse' (default): one row per distinct normal; 'cap': no row above max_row_share; 'keep'
     easy             'drop' (default): remove anomalies that a simple rarity rule flags; 'drop-both': the same rule also
@@ -89,13 +91,13 @@ def normalize(X, y, preset="default", columns=None, **options):
     """
     o = dict(match="exact", missing="median", drop_columns=True, normal_copies="collapse", max_row_share=0.01, easy="drop", easy_fpr=0.05, max_easy=0.9,
              max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source",
-             id_columns="warn", diversity=True)
+             id_columns="warn", leaks="warn", diversity=True)
     if preset not in PRESETS: raise ValueError(f"preset must be one of {sorted(PRESETS)}")
     o.update(PRESETS[preset]); unknown = set(options) - set(o)
     if unknown: raise TypeError(f"unknown option: {', '.join(sorted(unknown))}")
     o.update(options)
     for k, v in dict(match=("exact", "adreal"), missing=("median", "zero", "error"), normal_copies=("collapse", "cap", "keep"), easy=("drop", "drop-both", "keep"),
-                     conflicts_in=("source", "sample"), id_columns=("warn", "drop")).items():
+                     conflicts_in=("source", "sample"), id_columns=("warn", "drop"), leaks=("warn", "drop", "ignore")).items():
         if o[k] not in v: raise ValueError(f"{k} must be one of {v}")
     if columns is None and hasattr(X, "columns"): columns = list(X.columns)
     X = np.asarray(X, float); y = np.asarray(y).ravel()
@@ -119,10 +121,15 @@ def normalize(X, y, preset="default", columns=None, **options):
     dropped = ids_ if o["id_columns"] == "drop" else []
     if ids_: warn.append(f"{', '.join(map(cname, ids_[:8]))}{' and others' if len(ids_) > 8 else ''} {'looks like an identifier' if len(ids_) == 1 else 'look like identifiers'}" + (" and was removed" if len(ids_) == 1 else " and were removed") * bool(dropped))
     for j, a, b in subj: warn.append(f"rows with the same value of {cname(j)} mostly carry one label ({a:.0%}, by chance {b:.0%}): records of one subject can land in training and test")
+    ent, pairs, leaky = leak_columns(X, y) if o["leaks"] != "ignore" else ([], [], []); gone = " (removed)" if o["leaks"] == "drop" else ""; named = {j for j, _, _ in subj}
+    leaky = sorted({*leaky, *named}) if o["leaks"] == "drop" else []; dropped_leaks = leaky
+    for j, a, b in ent:
+        if j not in named: warn.append(f"rows with the same value of {cname(j)} carry one label ({a:.0%}, by chance {b:.0%}): the value names the subject behind the row{gone}")
+    for i, j, kind, a in pairs: warn.append(f"the {kind} of {cname(i)} and {cname(j)} gives the label away (AUC {a:.3f}): the label may be computed from them" + (f" ({cname(i if i in leaky else j)} removed)" if gone else ""))
     const, cop = useless_columns(X) if o["drop_columns"] else ([], [])
     rem["constant_columns"], rem["copied_columns"] = const, cop
-    out = sorted({*const, *cop, *dropped}); rem["id_columns"] = dropped
-    if len(out) == X.shape[1]: raise ValueError("no column is left" if dropped else "every column is constant")
+    out = sorted({*const, *cop, *dropped, *dropped_leaks}); rem["id_columns"], rem["leak_columns"] = dropped, dropped_leaks
+    if len(out) == X.shape[1]: raise ValueError("no column is left" if dropped or dropped_leaks else "every column is constant")
     if out: X = np.delete(X, out, axis=1)
 
     # 2. label conflicts, 3. repeated anomalies, 4. copies of normals and size
@@ -181,6 +188,7 @@ def normalize(X, y, preset="default", columns=None, **options):
     verdict = "broken" if broken else "too trivial" if trivial else "too small" if small else "usable"
     task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri, "diversity": div,
                    "identifiers": {"columns": ids_, "one_label_per_value": [j for j, _, _ in subj]},
+                   "leaks": {"one_label_columns": [j for j, _, _ in ent], "pairs": [list(q) for q in pairs]},
                    "task": {"train": len(Xtr), "validation": len(Xval), "test_normals": len(Xtn), "test_anomalies": len(Xa), "features": Xtr.shape[1]},
                    "options": {"preset": preset, **o}, "adnorm": __version__, "fingerprint": task.fingerprint()}
     return task

@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from adnorm import Task, anomaly_diversity, check_split, label_values, load_table, normalize, same_columns, same_data, verify
+from adnorm import Task, anomaly_diversity, check_split, label_values, leak_columns, load_table, normalize, same_columns, same_data, verify
 from adnorm.cli import main
 from adnorm.flags import id_name
 
@@ -178,3 +178,25 @@ def test_command_line_reports_labels_and_drops_ids(data, tmp_path, capsys):
     assert main([str(f), "--label", "status", "--anomaly", "fraud", "--drop-ids", "--out", str(tmp_path / "o")]) == 0; out = capsys.readouterr().out
     assert "status = fraud against paid (50%), open (50%)" in out and "'claim_id' looks like an identifier and was removed" in out
     R = json.load(open(tmp_path / "o" / "report.json"))["datasets"]["claims"]; assert R["removed"]["id_columns"] == [0] and R["label"]["anomaly"] == "fraud"
+
+
+# ------------------------------------------------------------------ leak checks added in 0.4.0
+def test_label_computed_from_two_columns(data):
+    r, N, A = data; n = len(N) + len(A); X = np.vstack([N, A]); goal = r.lognormal(8, 1, n); y = lab(N, A); share = np.where(y == 1, r.uniform(.2, .99, n), r.uniform(1.0, 2.5, n)); Z = np.column_stack([X, goal, goal * share]); names = [*"abcdef", "goal", "pledged"]
+    w = normalize(Z, y, columns=names); assert [p[:2] for p in w.report["leaks"]["pairs"]] == [[D, D + 1]] and any("'goal' and 'pledged' gives the label away" in q for q in w.report["warnings"]) and w.report["task"]["features"] == D + 2
+    k = normalize(Z, y, columns=names, leaks="drop"); assert len(k.report["removed"]["leak_columns"]) == 1 and k.report["removed"]["leak_columns"][0] in (D, D + 1) and k.report["task"]["features"] == D + 1
+    assert normalize(np.delete(Z, k.report["removed"]["leak_columns"], axis=1), y).report["leaks"] == {"one_label_columns": [], "pairs": []}
+    assert k.fingerprint() == normalize(np.delete(Z, k.report["removed"]["leak_columns"], axis=1), y).fingerprint()
+
+
+def test_a_subject_behind_an_innocent_name(data):
+    r, N, A = data; X, y = np.vstack([N, A]), lab(N, A); own = np.r_[r.integers(0, 900, len(N)), 900 + r.integers(0, 90, len(A))]; secs = r.gamma(3, 100, 990); mixed = r.integers(0, 400, len(X))
+    Z = np.column_stack([X, secs[own], mixed]); names = [*"abcdef", "answering time", "batch"]; w = normalize(Z, y, columns=names)
+    assert w.report["leaks"]["one_label_columns"] == [D] and w.report["identifiers"]["columns"] == [] and any("'answering time'" in q and "one label" in q for q in w.report["warnings"])
+    assert normalize(Z, y, columns=names, leaks="drop").report["removed"]["leak_columns"] == [D]
+
+
+def test_ordinary_signals_are_not_leaks(data):
+    _, N, A = data; r = np.random.default_rng(7); X, y = np.vstack([N, A]), lab(N, A); s = np.column_stack([X, r.normal(size=len(X)) + 2.5 * y, r.normal(size=len(X)) - 1.5 * y, r.integers(0, 6, len(X))])
+    assert leak_columns(s, y) == ([], [], []) and leak_columns(X, y) == ([], [], [])
+    a, b = normalize(X, y), normalize(X, y, leaks="ignore"); assert a.fingerprint() == b.fingerprint() and a.verdict == b.verdict

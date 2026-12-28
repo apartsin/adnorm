@@ -16,7 +16,7 @@ def main(argv=None):
                                 "anomalies, and say which datasets are fit for conclusions.")
     p.add_argument("data", help=".npz or .csv file, or a folder of them"); p.add_argument("--out", help="folder for tasks and reports; without it nothing is written")
     p.add_argument("--label", default="label", help="label column of a .csv (default: label)"); p.add_argument("--anomaly", default="1", help="label value of an anomaly (default: 1)")
-    p.add_argument("--drop", default="", help="comma-separated .csv columns to ignore, for example row ids"); p.add_argument("--drop-ids", action="store_true", help="remove the columns that look like identifiers"); p.add_argument("--preset", default="default", choices=sorted(PRESETS))
+    p.add_argument("--drop", default="", help="comma-separated .csv columns to ignore, for example row ids"); p.add_argument("--drop-ids", action="store_true", help="remove the columns that look like identifiers"); p.add_argument("--drop-leaks", action="store_true", help="remove the columns that give the label away"); p.add_argument("--preset", default="default", choices=sorted(PRESETS))
     p.add_argument("--set", action="append", default=[], metavar="OPTION=VALUE", help="any option of normalize(), for example --set easy=keep")
     p.add_argument("--write-all", action="store_true", help="also write tasks that are not usable"); p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args(argv); opt = {}
@@ -25,6 +25,7 @@ def main(argv=None):
         try: opt[k] = json.loads(v.replace("None", "null").replace("True", "true").replace("False", "false"))
         except ValueError: opt[k] = v
     if a.drop_ids: opt["id_columns"] = "drop"
+    if a.drop_leaks: opt["leaks"] = "drop"
     if not os.path.exists(a.data): p.error(f"not found: {a.data}")
     files = [a.data] if os.path.isfile(a.data) else [os.path.join(a.data, f) for f in sorted(os.listdir(a.data)) if f.endswith((".npz", ".csv"))]
     if not files: p.error("no .npz or .csv file found")

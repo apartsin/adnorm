@@ -49,6 +49,57 @@ def subject_columns(X, y, ids, min_groups=20, min_rows=0.3, min_excess=0.25):
     return out
 
 
+def entity_columns(X, y, min_groups=20, min_rows=0.3, min_excess=0.25, min_purity=0.98):
+    """Columns of any name whose repeated values almost always carry one label, although shuffled labels would not: the value names
+    the subject behind the row (a person's total answering time, a site's latitude), so recognizing the subject gives the label."""
+    out = []
+    for j in range(X.shape[1]):
+        p, p0, g, cov = one_label_groups(X[:, j], y)
+        if g >= min_groups and cov >= min_rows and p >= min_purity and p - p0 >= min_excess: out.append((j, round(p, 3), round(p0, 3)))
+    return out
+
+
+def _aucs(Z, y):
+    from scipy.stats import rankdata
+    n1 = int(y.sum()); return (rankdata(Z, axis=0)[y == 1].sum(0) - n1 * (n1 + 1) / 2) / (n1 * (len(y) - n1))
+
+
+def _combine(kind, u, w):
+    with np.errstate(all="ignore"): z = u - w if kind == "difference" else np.where(w == 0, np.sign(u) * np.inf, u / np.where(w == 0, 1, w))
+    return np.nan_to_num(z, nan=0, posinf=1e300, neginf=-1e300)
+
+
+def label_pair(X, y, min_auc=0.99, min_gain=0.05, max_rows=1500, max_columns=150, seed=0):
+    """The pair of columns whose difference or ratio gives the label away, as when 'failed' means pledged < goal. The pair is chosen
+    on half of a balanced sample and scored on the other half. It counts when its ROC-AUC reaches `min_auc` and beats the best single
+    column by `min_gain`. Tables wider than `max_columns` are searched on a random subset. Returns (i, j, kind, auc) or None."""
+    r = np.random.default_rng(seed); half, rest = [], []
+    for c in (0, 1): i = r.permutation(np.flatnonzero(y == c))[:max_rows]; half.append(i[:len(i) // 2]); rest.append(i[len(i) // 2:])
+    if min(map(len, half)) < 25 or X.shape[1] < 2: return None
+    a, b = np.concatenate(half), np.concatenate(rest); ks = np.arange(X.shape[1]) if X.shape[1] <= max_columns else np.sort(r.choice(X.shape[1], max_columns, replace=False))
+    I, J = (ks[q] for q in np.triu_indices(len(ks), 1)); best = (0.0,)
+    for kind in ("difference", "ratio"):
+        for s in range(0, len(I), 200):
+            q = _aucs(_combine(kind, X[a][:, I[s:s + 200]], X[a][:, J[s:s + 200]]), y[a]); k = int(np.abs(q - 0.5).argmax())
+            if abs(q[k] - 0.5) > best[0] + 1e-12: best = (abs(q[k] - 0.5), int(I[s + k]), int(J[s + k]), kind, q[k] >= 0.5)
+    if best[0] + 0.5 < min_auc: return None
+    _, i, j, kind, up = best; v = float(_aucs(_combine(kind, X[b][:, [i]], X[b][:, [j]]), y[b])[0]); v = v if up else 1 - v
+    one = _aucs(X[b], y[b]); one = float(np.maximum(one, 1 - one).max())
+    return (i, j, kind, round(v, 4)) if v >= min_auc and v - one >= min_gain else None
+
+
+def leak_columns(X, y, max_pairs=10):
+    """Everything that gives the label away without being an ordinary signal: (entity_columns, pairs, columns to drop). After a pair is
+    found, its column that says more about the label on its own is set aside and the search goes on, up to `max_pairs` times."""
+    ent = entity_columns(X, y); left = [j for j in range(X.shape[1]) if j not in {e[0] for e in ent}]; pairs, drop = [], [e[0] for e in ent]
+    while len(left) > 1 and len(pairs) < max_pairs:
+        p = label_pair(X[:, left], y)
+        if p is None: break
+        i, j = left[p[0]], left[p[1]]; r = np.random.default_rng(0); q = np.concatenate([r.permutation(np.flatnonzero(y == c))[:1500] for c in (0, 1)])
+        v = np.abs(_aucs(X[q][:, [i, j]], y[q]) - 0.5); k = i if v[0] >= v[1] else j; pairs.append((i, j, p[2], p[3])); drop.append(k); left.remove(k)
+    return ent, pairs, sorted(drop)
+
+
 def _groups(Z):
     from sklearn.cluster import KMeans
     from sklearn.metrics import silhouette_score
