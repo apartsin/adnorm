@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .flags import anomaly_diversity, id_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, useless_columns
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 
 
@@ -66,13 +67,15 @@ PRESETS = {
 }
 
 
-def normalize(X, y, preset="default", **options):
+def normalize(X, y, preset="default", columns=None, **options):
     """Clean, split and judge one dataset. Returns a Task; `task.verdict` says whether to use it, `task.report` why.
 
-    X: numeric table. y: 0 = normal, 1 = anomaly.
+    X: numeric table. y: 0 = normal, 1 = anomaly. columns: names of the columns, used only for warnings and for id_columns.
     match            'exact' (default) or 'adreal' (float32, six decimals): when two rows count as identical
     missing          'median' (default), 'zero' or 'error': NaN and infinity
     drop_columns     True: drop constant columns and exact copies of a column
+    id_columns       'warn' (default): name the columns that look like identifiers; 'drop': also remove them, before rows are compared
+    diversity        True: describe how varied the remaining anomalies are (report only)
     normal_copies    'collapse' (default): one row per distinct normal; 'cap': no row above max_row_share; 'keep'
     easy             'drop' (default): remove anomalies that a simple rarity rule flags; 'drop-both': the same rule also
                      removes held-out normals (two-stage setting); 'keep': only report them
@@ -85,16 +88,19 @@ def normalize(X, y, preset="default", **options):
     seed             split and subsampling of normals; cap_seed: subsampling of anomalies
     """
     o = dict(match="exact", missing="median", drop_columns=True, normal_copies="collapse", max_row_share=0.01, easy="drop", easy_fpr=0.05, max_easy=0.9,
-             max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source")
+             max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source",
+             id_columns="warn", diversity=True)
     if preset not in PRESETS: raise ValueError(f"preset must be one of {sorted(PRESETS)}")
     o.update(PRESETS[preset]); unknown = set(options) - set(o)
     if unknown: raise TypeError(f"unknown option: {', '.join(sorted(unknown))}")
     o.update(options)
     for k, v in dict(match=("exact", "adreal"), missing=("median", "zero", "error"), normal_copies=("collapse", "cap", "keep"), easy=("drop", "drop-both", "keep"),
-                     conflicts_in=("source", "sample")).items():
+                     conflicts_in=("source", "sample"), id_columns=("warn", "drop")).items():
         if o[k] not in v: raise ValueError(f"{k} must be one of {v}")
+    if columns is None and hasattr(X, "columns"): columns = list(X.columns)
     X = np.asarray(X, float); y = np.asarray(y).ravel()
     if X.ndim != 2 or len(X) != len(y): raise ValueError("X must be a table with one label per row")
+    if columns is not None and len(columns) != X.shape[1]: raise ValueError("columns must name every column of X")
     if not set(np.unique(y).tolist()) <= {0, 1}: raise ValueError("labels must be 0 (normal) and 1 (anomaly)")
     y = y.astype(int); rem, warn, trivial, small = {}, [], [], []
     src = {"rows": len(X), "features": X.shape[1], "normals": int((y == 0).sum()), "anomalies": int((y == 1).sum())}
@@ -109,10 +115,15 @@ def normalize(X, y, preset="default", **options):
             X = np.where(fin, X, np.nan)
             for j in np.flatnonzero(~fin.all(axis=0)): c = X[:, j]; c[np.isnan(c)] = np.nanmedian(c) if fin[:, j].any() else 0.0
     del fin
+    cname = (lambda j: f"column {j}") if columns is None else (lambda j: f"'{columns[j]}'"); ids_ = id_columns(X, columns); subj = subject_columns(X, y, ids_)
+    dropped = ids_ if o["id_columns"] == "drop" else []
+    if ids_: warn.append(f"{', '.join(map(cname, ids_[:8]))}{' and others' if len(ids_) > 8 else ''} {'looks like an identifier' if len(ids_) == 1 else 'look like identifiers'}" + (" and was removed" if len(ids_) == 1 else " and were removed") * bool(dropped))
+    for j, a, b in subj: warn.append(f"rows with the same value of {cname(j)} mostly carry one label ({a:.0%}, by chance {b:.0%}): records of one subject can land in training and test")
     const, cop = useless_columns(X) if o["drop_columns"] else ([], [])
     rem["constant_columns"], rem["copied_columns"] = const, cop
-    if len(const) + len(cop) == X.shape[1]: raise ValueError("every column is constant")
-    if const or cop: X = np.delete(X, const + cop, axis=1)
+    out = sorted({*const, *cop, *dropped}); rem["id_columns"] = dropped
+    if len(out) == X.shape[1]: raise ValueError("no column is left" if dropped else "every column is constant")
+    if out: X = np.delete(X, out, axis=1)
 
     # 2. label conflicts, 3. repeated anomalies, 4. copies of normals and size
     pn, pa = np.flatnonzero(y == 0), np.flatnonzero(y == 1); ids = row_ids(X, match=o["match"])[0]; idn, ida = ids[pn], ids[pa]   # positions first: only kept rows are copied
@@ -145,12 +156,15 @@ def normalize(X, y, preset="default", **options):
     # 7. anomaly rate
     cap = int(len(Xtn) * o["max_rate"] / (1 - o["max_rate"])); rem["by_rate_cap"] = max(0, len(Xa) - cap)
     if len(Xa) > cap: Xa = Xa[np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False)]
-    auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(const + cop)]
+    auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(out)]
     tri["one_feature_auc"] = None if np.isnan(auc) else round(auc, 4); tri["best_feature"] = keep[j] if j >= 0 else None
     if len(Xa) and rule.proj:                                            # the same check on the axes of the PCA rotation
         ax, a = one_feature_auc(rule.proj(np.vstack([Xval, Xtn])), rule.proj(Xa)); tri["one_axis_auc"] = None if np.isnan(ax) else round(ax, 4)
         if o["max_one_feature_auc"] and ax >= o["max_one_feature_auc"]: trivial.append(f"principal component {a} alone separates the remaining anomalies (AUC {ax:.2f})")
     if o["max_one_feature_auc"] and auc >= o["max_one_feature_auc"]: trivial.append(f"column {keep[j]} alone separates the remaining anomalies (AUC {auc:.2f})")
+
+    div = anomaly_diversity(Xtr, Xa) if o["diversity"] else {"spread": None, "groups": None}
+    if div["spread"] is not None and div["spread"] < 0.5: warn.append(f"the anomalies form one tight cluster (spread {div['spread']:.2f} of that of the normals): results speak for one kind of anomaly")
 
     # 8. verdict
     if len(Xval) + len(Xtn) < o["min_normals"]: small.append(f"{len(Xval) + len(Xtn)} held-out normals (needs {o['min_normals']})")
@@ -165,7 +179,8 @@ def normalize(X, y, preset="default", **options):
     task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)])
     broken = verify(task, o["max_rate"], o["match"])
     verdict = "broken" if broken else "too trivial" if trivial else "too small" if small else "usable"
-    task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri,
+    task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri, "diversity": div,
+                   "identifiers": {"columns": ids_, "one_label_per_value": [j for j, _, _ in subj]},
                    "task": {"train": len(Xtr), "validation": len(Xval), "test_normals": len(Xtn), "test_anomalies": len(Xa), "features": Xtr.shape[1]},
                    "options": {"preset": preset, **o}, "adnorm": __version__, "fingerprint": task.fingerprint()}
     return task

@@ -2,6 +2,7 @@ too trivial   10_cover
               - 98% of the anomalies are caught by a simple rarity rule
               - column 0 alone separates the remaining anomalies (AUC 0.98)
               - 48 test anomalies (needs 100)
+              - the anomalies form one tight cluster (spread 0.35 of that of the normals): results speak for one kind of anomaly
 usable        11_donors
 too small     13_fraud
               - 63 test anomalies (needs 100)
@@ -37,6 +38,7 @@ too small     27_PageBlocks
 too trivial   28_pendigits
               - principal component 0 alone separates the remaining anomalies (AUC 0.96)
               - 76 test anomalies (needs 100)
+              - the anomalies form one tight cluster (spread 0.45 of that of the normals): results speak for one kind of anomaly
 too small     29_Pima
               - 200 held-out normals (needs 800)
 usable        30_satellite
@@ -48,6 +50,7 @@ too trivial   32_shuttle
               - 0 test anomalies (needs 100)
 too trivial   33_skin
               - principal component 1 alone separates the remaining anomalies (AUC 0.97)
+              - the anomalies form one tight cluster (spread 0.46 of that of the normals): results speak for one kind of anomaly
 usable        35_SpamBase
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
 too small     36_speech

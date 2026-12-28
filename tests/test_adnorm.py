@@ -5,8 +5,9 @@ import json
 import numpy as np
 import pytest
 
-from adnorm import Task, check_split, load_table, normalize, same_data, verify
+from adnorm import Task, anomaly_diversity, check_split, label_values, load_table, normalize, same_columns, same_data, verify
 from adnorm.cli import main
+from adnorm.flags import id_name
 
 D = 6
 
@@ -122,3 +123,58 @@ def test_command_line(data, tmp_path, capsys):
     assert main([str(d), "--out", str(o)]) == 1; s = {q["dataset"]: q["verdict"] for q in csv.DictReader(open(o / "summary.csv"))}
     assert s["good"] == "usable" and s["far"] == "too trivial" and s["junk"] == "not processed" and (o / "good.npz").exists() and not (o / "far.npz").exists()
     assert "SAME DATA" in capsys.readouterr().out and main([str(d / "good.npz"), "--set", "easy=keep"]) == 0
+
+
+# ------------------------------------------------------------------ warnings added in 0.3.0
+def test_identifier_names():
+    for n in ("customer_id", "EmployeeID", "InspectionUID", "matchId", "id_student", "PO Number", "Unnamed: 0", "index", "License #", "proc_pid", "CustomerKey"): assert id_name(n), n
+    for n in ("Number Of Nuclei", "Infection Index", "num_correct", "width", "humidity", "Total Nuclei Intensity", "paid", "zip_code", "no_smoking", "139214", "Eye movement type index"): assert not id_name(n), n
+
+
+def test_identifiers_are_named_and_dropped_on_request(data):
+    r, N, A = data; X, y = np.vstack([N, A]), lab(N, A); n = len(X); Z = np.column_stack([X, r.permutation(n), r.integers(0, 5000, n), r.integers(0, 4, n)]); names = [f"v{j}" for j in range(D)] + ["counter", "customer_id", "type_id"]
+    w = normalize(Z, y, columns=names); assert w.report["identifiers"]["columns"] == [D, D + 1] and w.report["removed"]["id_columns"] == [] and w.report["task"]["features"] == D + 3
+    assert any("'counter', 'customer_id' look like identifiers" in q for q in w.report["warnings"])
+    assert normalize(Z, y).report["identifiers"]["columns"] == [D]                # without names only the row number is found
+    k = normalize(Z, y, columns=names, id_columns="drop"); assert k.report["removed"]["id_columns"] == [D, D + 1] and k.report["task"]["features"] == D + 1
+    assert k.fingerprint() == normalize(np.delete(Z, [D, D + 1], axis=1), y).fingerprint()
+    with pytest.raises(ValueError): normalize(Z, y, columns=names[:3])
+
+
+def test_copies_with_new_ids_are_found_once_the_ids_are_dropped(data):
+    _, N, A = data; X = np.vstack([N, N[:500], A]); y = lab(np.vstack([N, N[:500]]), A); Z = np.column_stack([np.arange(len(X)), X])
+    assert normalize(Z, y).report["removed"]["copied_normals"] == 0 and normalize(Z, y, id_columns="drop").report["removed"]["copied_normals"] == 500
+
+
+def test_repeated_subjects(data):
+    r, N, A = data; X, y = np.vstack([N, A]), lab(N, A); own = np.r_[r.integers(0, 900, len(N)), 900 + r.integers(0, 90, len(A))]; mixed = r.integers(0, 400, len(X))
+    a = normalize(np.column_stack([X, own]), y, columns=[*"abcdef", "patient_id"], max_one_feature_auc=None); assert a.report["identifiers"]["one_label_per_value"] == [D] and any("one subject" in w for w in a.report["warnings"])
+    b = normalize(np.column_stack([X, mixed]), y, columns=[*"abcdef", "patient_id"]); assert b.report["identifiers"] == {"columns": [D], "one_label_per_value": []}
+
+
+def test_anomaly_diversity():
+    r = np.random.default_rng(1); N = r.normal(size=(2000, D)); g = lambda c, s, n: r.normal(size=(n, D)) * s + c
+    one, like, four = anomaly_diversity(N, g(2, .3, 400)), anomaly_diversity(N, g(0, 1, 400)), anomaly_diversity(N, np.vstack([g(3 * np.array(c), .3, 100) for c in ([1, 1, 1, 1, 1, 1], [-1, 1, -1, 1, -1, 1], [1, -1, -1, 1, 1, -1], [-1, -1, 1, -1, 1, 1])]))
+    assert one["spread"] < 0.4 and one["groups"] == 1 and 0.9 < like["spread"] < 1.1 and like["groups"] == 1 and four["groups"] == 4
+    assert anomaly_diversity(N, N[:5]) == {"spread": None, "groups": None}
+    A = np.random.default_rng(2).normal(size=(400, D)) * .25 + .8; t = normalize(np.vstack([np.random.default_rng(3).normal(size=(6000, D)), A]), np.r_[np.zeros(6000), np.ones(400)].astype(int), easy="keep", max_one_feature_auc=None); assert any("one tight cluster" in w for w in t.report["warnings"])
+
+
+def test_new_checks_change_neither_data_nor_verdict(data):
+    _, N, A = data; X, y = np.vstack([N, A]), lab(N, A); a, b = normalize(X, y), normalize(X, y, diversity=False, columns=["row id", *"bcdef"])
+    assert a.fingerprint() == b.fingerprint() and a.verdict == b.verdict and b.report["diversity"]["groups"] is None
+
+
+def test_same_columns_finds_versions_of_one_source():
+    r = np.random.default_rng(4); S = r.gamma(2, 1, size=(6000, 8)) * np.arange(1, 9) + np.arange(8) * 3; U = r.normal(size=(5000, 8)) * 4 + 1
+    q = same_columns({"a": S[:, :7], "b": np.column_stack([S[r.permutation(6000)[:5500]][:, [5, 3, 1, 0, 2, 7]], r.normal(size=5500)]), "c": U}); assert [p[:2] for p in q] == [("a", "b")] and q[0][2] >= 0.7
+
+
+def test_command_line_reports_labels_and_drops_ids(data, tmp_path, capsys):
+    _, N, A = data; X, y = np.vstack([N, A]), lab(N, A); f = tmp_path / "claims.csv"
+    with open(f, "w", newline="") as h:
+        w = csv.writer(h); w.writerow(["claim_id", *"abcdef", "status"]); w.writerows([i * 7, *map(float, x), ("fraud" if q else ("paid", "open")[i % 2])] for i, (x, q) in enumerate(zip(X, y)))
+    assert label_values(f, "status", "fraud") == {"column": "status", "anomaly": "fraud", "normal": {"paid": 0.5, "open": 0.5}, "normal_values": 2}
+    assert main([str(f), "--label", "status", "--anomaly", "fraud", "--drop-ids", "--out", str(tmp_path / "o")]) == 0; out = capsys.readouterr().out
+    assert "status = fraud against paid (50%), open (50%)" in out and "'claim_id' looks like an identifier and was removed" in out
+    R = json.load(open(tmp_path / "o" / "report.json"))["datasets"]["claims"]; assert R["removed"]["id_columns"] == [0] and R["label"]["anomaly"] == "fraud"

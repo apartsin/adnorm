@@ -51,7 +51,9 @@ adnorm claims.csv --label status --anomaly fraud --drop claim_id --out normalize
 ```
 
 This writes one task per usable dataset, `summary.csv` (one line per dataset) and `report.json` (everything that was removed
-and why). It also names datasets that hold the same rows under two names.
+and why). It also names datasets that hold the same rows under two names, and datasets whose columns hold the same values, which
+are probably two versions of one source. For a `.csv` it prints what the label says (`status = fraud against paid (80%), open
+(20%)`), so that you can judge whether the label names a real anomaly. Add `--drop-ids` to remove identifier columns.
 
 ## Example: 35 ADBench tables
 
@@ -81,10 +83,29 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 Every threshold is an option of `normalize()`, and the report records the options, the version and a fingerprint of the
 output. The same input and options give the same task.
 
+## Warnings
+
+These checks never change the verdict, and by default they change no data. They are in `task.report["warnings"]`.
+
+* **Identifier columns.** Columns that look like an id, by name (`customer_id`, `EmployeeID`, `PO Number`) or because they hold row
+  numbers. An id tells a method nothing about a new record, and it hides copies: two equal rows with different ids look
+  different. `id_columns="drop"` removes them before rows are compared. Pass the names with `columns=[...]` or give a data frame.
+* **Repeated subjects.** An identifier whose rows mostly share one label, such as all visits of one patient. Records of one
+  subject can then land in training and test, and a method can score well by recognizing the subject. `adnorm` does not split
+  by subject; do that yourself before you use such a dataset.
+* **Anomaly diversity.** `report["diversity"]` describes the anomalies that remain. `spread` is the typical distance between two
+  anomalies divided by that between two normals: about 1 when they scatter like the normals, and far below 1 when they form one
+  tight cluster (warning below 0.5). `groups` is the effective number of groups they form. A result on one tight cluster speaks
+  for one kind of anomaly.
+
 ## Other tools
 
 * `check_split(X_train, X_test, y_test)` audits a benchmark's own split without changing it: leaked rows, conflicts, repeats.
 * `same_data({"a": Xa, "b": Xb})` finds datasets that share rows, even with rows and columns reordered.
+* `same_columns({"a": Xa, "b": Xb})` finds probable versions of one source that `same_data` misses, because columns were added or
+  dropped or other rows were sampled. Check each reported pair by hand.
+* `id_columns(X, names)`, `anomaly_diversity(X_normal, X_anomaly)` and `label_values("claims.csv", "status", "fraud")` run the
+  checks above on their own.
 * `one_feature_auc(X_normal, X_anomaly)` measures how much one column gives away.
 
 ## Read this before you use the verdicts
@@ -104,6 +125,13 @@ output. The same input and options give the same task.
 rows are compared after rounding to float32 and six decimals, copies of normals and useless columns stay, missing values
 become zero, conflicts are checked only against the subsampled normals, and there is no one-column check. Use it to rebuild that benchmark, and the default for new
 work: rounding merges different rows when a column holds timestamps or large ids.
+
+## Changes
+
+* **0.3.0** Warnings for identifier columns and repeated subjects, `id_columns="drop"`, anomaly diversity, label values, and
+  `same_columns`. With the default options the cleaned tasks and verdicts are those of 0.2.0.
+* **0.2.0** A dataset is also too trivial when one axis after a PCA rotation separates its anomalies.
+* **0.1.0** First release.
 
 ## Tests
 
