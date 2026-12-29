@@ -86,13 +86,16 @@ could not be read. It never overwrites an input file, and it names datasets that
 
 | Ending | Layout |
 |---|---|
-| `.csv`, `.tsv` (also `.gz`, `.bz2`, `.xz`, `.zip`), `.parquet`, `.xlsx`, `.arff` | one row per record; `--label` names the label column. Text becomes integer codes, in the order listed under `codes` in `report.json`; dates become seconds, except that dates in text files count as text |
+| `.csv`, `.tsv` (also `.gz`, `.bz2`, `.xz`, `.zip`), `.parquet`, `.xlsx`, `.arff` | one row per record; `--label` names the label column. Text becomes integer codes, in the order listed under `codes` in `report.json` (columns with more than 1,000 different texts give only the count); dates become seconds, except that dates in text files count as text. An `.xlsx` file must hold one sheet with data |
 | `.npz`, `.mat` | arrays `X` and `y` (0 = normal, 1 = anomaly) |
 | `.npz`, `.mat` with a split | `train`, `test`, `train_labels`, `test_labels` |
 
 * **Numbers with marks.** A column with at least 90% numbers is read as numbers. Other entries, such as `?`, count as missing, and a warning names them.
+* **Missing values.** An empty cell is missing. In a column of numbers, `NA`, `NaN`, `None` and `null` are missing too. In a column of text they stay a value
+  of their own, with a warning, because `None` is often a real category.
 * **Long whole numbers.** Beyond 2^53 a computer number no longer holds every digit. When different values would become equal, their rank order
   is used instead, with a warning.
+* **Malformed files are refused:** rows with more fields than the first line has names, two columns with one name, or arrays whose numbers of rows and labels differ.
 * **Which labels count.** Every value you name must occur in the file; spaces around a label are ignored. Repeat `--anomaly` for several values. `--normal paid` alone makes every other value an anomaly. With both, rows with
   any other label are left out.
 * **Separate files.** `adnorm train.csv --test test.csv` joins the two and makes a clean split.
@@ -113,7 +116,8 @@ On the command line: `--group customer_id` or `--time date`. The named column is
 * **By subject:** all rows of a subject land in one part. The test part takes the subjects that have anomalies first, so its normals and
   anomalies come from the same kind of subjects. If they do not all fit, the anomalies of the other subjects are left out.
 * **By time:** the earliest 60% of the normals train, the next 20% validate, the latest test. Anomalies from before the test period are
-  left out. Dates in text are read as year-month-day, or with the day or month first when the data settle which; otherwise the file is refused.
+  left out. Dates in text are read as year-month-day, or with the day or month first when the data settle which; otherwise the file is refused. A year needs four digits.
+* Spaces around a subject's name do not count, and `7`, `7.0` and `007` are one subject.
 
 ## Example: 35 ADBench tables
 
@@ -200,6 +204,10 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.6.1** Fixes for reading files, after a second outside review. Now refused: rows that end in an extra separator (the label could come from the wrong column),
+  years of two digits, workbooks with several sheets, repeated column names. Now read correctly: long whole numbers in columns with gaps and in arrays, subjects whose
+  names differ only by a space, `None` as a category, date columns of `.parquet` files. `check_split` checks its labels and allows missing values.
+  Cleaned tasks and verdicts are those of 0.6.0 for the same numbers.
 * **0.6.0** Fixes after an outside review. No input file is overwritten; subject ids that are read as numbers in one place and as text in another
   are one subject; numbers with a few text marks, decimals, durations and very long whole numbers are read correctly; ambiguous dates, label values that do
   not occur and array labels other than 0 and 1 are refused. **One change of the cleaning:** a value that differs from a column that is constant in training is now

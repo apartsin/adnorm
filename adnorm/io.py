@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .values import numbers
+from .values import GONE, SAFE, exact, numbers
 
 TEXT = (".csv", ".tsv")
 PACKED = ("", ".gz", ".bz2", ".xz", ".zip")
@@ -46,12 +46,17 @@ def _need(package, what):
 
 def _arrays(z, names):
     """(X, y, column names, is_train) from a dict of arrays: X and y, or train / test with train_labels / test_labels."""
-    if "X" in z and "y" in z: X, y, tr = np.asarray(z["X"], float), np.asarray(z["y"]).ravel(), None
+    if any(hasattr(v, "toarray") for v in z.values()): z = {k: v.toarray() if hasattr(v, "toarray") else v for k, v in z.items()}
+    if "X" in z and "y" in z: X, y, tr = np.asarray(z["X"]), np.asarray(z["y"]).ravel(), None
     elif all(k in z for k in ("train", "test", "train_labels", "test_labels")):
-        a, b = np.asarray(z["train"], float), np.asarray(z["test"], float); X = np.vstack([a, b])
-        y = np.concatenate([np.asarray(z["train_labels"]).ravel(), np.asarray(z["test_labels"]).ravel()]); tr = np.arange(len(X)) < len(a)
+        a, b = np.asarray(z["train"]), np.asarray(z["test"]); u, w = np.asarray(z["train_labels"]).ravel(), np.asarray(z["test_labels"]).ravel()
+        if len(a) != len(u) or len(b) != len(w): raise ValueError(f"{len(a)} training and {len(b)} test rows, but {len(u)} and {len(w)} labels")
+        X, y = np.vstack([a, b]), np.concatenate([u, w]); tr = np.arange(len(X)) < len(a)
     else: raise ValueError(f"needs the arrays X and y, or train, test, train_labels and test_labels; found: {', '.join(sorted(z)[:12]) or 'none'}")
     if X.ndim != 2: raise ValueError("X must have two dimensions: rows and columns")
+    if len(X) != len(y): raise ValueError(f"{len(X)} rows but {len(y)} labels")
+    if y.dtype.kind == "f" and np.isnan(y).any(): raise ValueError(f"missing labels: {int(np.isnan(y).sum())} rows")
+    if len(set(names)) < len(names): raise ValueError(f"two columns are called '{next(q for q in names if names.count(q) > 1)}'")
     return X, y, names if len(names) == X.shape[1] else [f"column {j}" for j in range(X.shape[1])], tr
 
 
@@ -73,16 +78,35 @@ def _mat(path):
     return _arrays(z, [])
 
 
+def _text(path, sep):
+    """A text table. Only an empty cell is missing; a column of long whole numbers with gaps keeps every digit."""
+    import pandas as pd
+    o = dict(sep=sep, low_memory=False, keep_default_na=False, na_values=[""], float_precision="round_trip")
+    try: h = [str(c).strip() for c in pd.read_csv(path, sep=sep, header=None, nrows=1, dtype=str, keep_default_na=False).iloc[0]]
+    except pd.errors.EmptyDataError: raise ValueError("the file is empty") from None
+    two = [q for q in dict.fromkeys(h) if q and h.count(q) > 1]
+    if two: raise ValueError(f"two columns are called '{two[0]}'")
+    f = pd.read_csv(path, **o)
+    if not isinstance(f.index, pd.RangeIndex): raise ValueError(f"the rows have more fields than the {len(h)} names in the first line; remove the separator at the end of each row or name every column")
+    long = [c for c in f if f[c].dtype.kind == "f" and f[c].isna().any() and (f[c].abs() >= SAFE).any()]
+    if long: f[long] = pd.read_csv(path, **o, usecols=long, dtype=str)[long]
+    return f
+
+
 def _frame(path):
     import pandas as pd
     e = ending(path)
-    if e.startswith(TEXT): return pd.read_csv(path, sep="\t" if e.startswith(".tsv") else ",", low_memory=False)
+    if e.startswith(TEXT): return _text(path, "\t" if e.startswith(".tsv") else ",")
     if e == ".parquet":
         try: return pd.read_parquet(path)
         except ImportError: _need("pyarrow", "a .parquet file")
     if e == ".xlsx":
-        try: return pd.read_excel(path)
+        try: f = pd.read_excel(path, sheet_name=None, keep_default_na=False, na_values=[""])
         except ImportError: _need("openpyxl", "an .xlsx file")
+        full = [k for k, v in f.items() if len(v.columns)]
+        if len(full) > 1: raise ValueError(f"the file has {len(full)} sheets with data ({', '.join(full[:5])}); keep one sheet per file")
+        if not full: raise ValueError("the file is empty")
+        return f[full[0]]
     from scipy.io import arff
     try: d, m = arff.loadarff(path)
     except NotImplementedError as x: raise ValueError(f"this .arff file uses a feature that scipy cannot read: {x}") from None
@@ -92,12 +116,17 @@ def _frame(path):
     return f
 
 
+def _word(v):
+    """A label as text: 1, 1.0 and '1' are the same label, and spaces around it do not count."""
+    t = str(v).strip(); a, _, b = t.partition("."); return a if b and not b.strip("0") and a.lstrip("+-").isdigit() else t
+
+
 def _is(y, values):
     """Which labels equal one of the values? Numbers are compared as numbers when the whole column is numeric."""
     import pandas as pd
-    num = pd.to_numeric(y, errors="coerce"); hit = np.zeros(len(y), bool); s = y.astype(str).str.strip()
+    num = pd.to_numeric(y, errors="coerce"); hit = np.zeros(len(y), bool); s = pd.Series([_word(q) for q in y], index=y.index, dtype=object)
     for v in values:
-        want = pd.to_numeric(pd.Series([v]), errors="coerce")[0]; h = ((num == want) if num.notna().all() and want == want else (s == str(v).strip())).to_numpy(bool)
+        want = pd.to_numeric(pd.Series([v]), errors="coerce")[0]; h = ((num == want) if num.notna().all() and want == want else (s == _word(v))).to_numpy(bool)
         if not h.any(): raise ValueError(f"no row has the label '{v}'; labels: {', '.join(map(str, s.value_counts().index[:8]))}")
         hit |= h
     return hit
@@ -116,7 +145,7 @@ def _read_as_missing(y, files, label, named):
     raise ValueError(f"missing labels: {int(y.isna().sum())} rows")
 
 
-def _list(v): return [] if v is None else [str(v)] if isinstance(v, (str, int, float)) else [str(q) for q in v]
+def _list(v): return [] if v is None else [str(v)] if np.ndim(v) == 0 else [str(q) for q in v]
 
 
 def _split_labels(y, anomaly, normal):
@@ -139,6 +168,7 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
     test       a second file with the test rows, when training and test data come separately
     """
     if ending(path) is None: raise ValueError(f"cannot read '{os.path.basename(str(path))}'; supported: {', '.join(e for e in FORMATS)}")
+    if test is not None and ending(test) is None: raise ValueError(f"cannot read '{os.path.basename(str(test))}'; supported: {', '.join(e for e in FORMATS)}")
     if anomaly is None and normal is None: anomaly = "1"
     import pandas as pd
     if ending(path) in (".npz", ".mat"):
@@ -148,14 +178,14 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
             if d not in c: raise ValueError(f"no drop column '{d}'; columns: {', '.join(c[:12])}")
         if test is not None:
             X2, y2, c2, tr2 = (_npz if ending(test) == ".npz" else _mat)(test)
-            if tr is not None or tr2 is not None or X.shape[1] != X2.shape[1]: raise ValueError("the two files need X and y with the same columns")
-            tr = np.arange(len(X) + len(X2)) < len(X); X, y = np.vstack([X, X2]), np.r_[y, y2]
+            if tr is not None or tr2 is not None or X.shape[1] != X2.shape[1] or sorted(c) != sorted(c2): raise ValueError("the two files need X and y with the same columns")
+            X2 = X2[:, [c2.index(q) for q in c]]; tr = np.arange(len(X) + len(X2)) < len(X); X, y = np.vstack([X, X2]), np.r_[y, y2]
         if plain:
             if not set(np.unique(y).tolist()) <= {0, 1}: raise ValueError(f"the labels must be 0 (normal) and 1 (anomaly), or named with anomaly and normal; found: {', '.join(map(str, np.unique(y)[:6]))}")
             a, n = y == 1, y == 0
         else: a, n = _split_labels(pd.Series(y), anomaly, normal)
-        keep = a | n; J = [j for j, q in enumerate(c) if q not in set(drop)]
-        return Table(X[keep][:, J], a[keep].astype(int), [c[j] for j in J], np.flatnonzero(keep), None if tr is None else tr[keep], left_out=np.flatnonzero(~keep))
+        keep = a | n; J = [j for j, q in enumerate(c) if q not in set(drop)]; c = [c[j] for j in J]; X, notes = exact(X[keep][:, J], c)
+        return Table(X, a[keep].astype(int), c, np.flatnonzero(keep), None if tr is None else tr[keep], left_out=np.flatnonzero(~keep), notes=notes)
     df = _frame(path); tr = None
     if test is not None:
         d2 = _frame(test); miss = set(map(str, df.columns)) ^ set(map(str, d2.columns))
@@ -165,13 +195,19 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
     if df.columns.duplicated().any(): raise ValueError(f"two columns are called '{df.columns[df.columns.duplicated()][0]}'")
     for what, c in [("label", label), *[("groups", groups)] * bool(groups), *[("time", time)] * bool(time), *[("drop", d) for d in drop]]:
         if c not in df: raise ValueError(f"no {what} column '{c}'; columns: {', '.join(df.columns[:12])}")
+    if label in (groups, time) or label in drop: raise ValueError(f"the label column '{label}' cannot also be dropped or name the subject or the time")
+    if ending(path) not in (".parquet", ".arff"):                            # in a text file, a label, subject or time written as NA is missing
+        for c in [q for q in (label, groups, time) if q and df[q].dtype.kind not in "biufM"]: df[c] = df[c].where(~df[c].astype(str).str.strip().str.lower().isin(GONE))
     y = df.pop(label)
     if y.isna().any(): y = _read_as_missing(y, [path] + ([test] if test is not None else []), label, _list(anomaly) + _list(normal))
-    a, n = _split_labels(y, anomaly, normal); keep = a | n; v = y[n].astype(str).str.strip().value_counts(normalize=True)
+    a, n = _split_labels(y, anomaly, normal); keep = a | n; v = y[n].map(_word).value_counts(normalize=True)
     says = {"column": label, "anomaly": ", ".join(_list(anomaly)) or f"not {', '.join(_list(normal))}", "normal": {k: round(float(q), 3) for k, q in v.head(5).items()}, "normal_values": int(len(v))}
     g, t = (df.pop(c)[keep].to_numpy() if c else None for c in (groups, time))
     df = df.drop(columns=[d for d in drop if d in df]); rows = np.flatnonzero(keep); df = df[keep]
     X, notes, codes = numbers(df)
+    for c, q in codes.items():
+        w = [x for x in q if x.lower() in GONE]
+        if w and ending(path) not in (".parquet", ".arff"): notes.append(f"'{c}' holds the text {', '.join(repr(x) for x in w)}, kept as a value of its own; leave the cell empty if it means missing")
     return Table(X, a[keep].astype(int), list(df.columns), rows, None if tr is None else tr[keep], g, t, np.flatnonzero(~keep), says, notes, codes)
 
 
@@ -196,5 +232,5 @@ def normalize_table(t, **options):
     m = k.removed_same_as >= 0; k.removed_same_as[m] = t.rows[k.removed_same_as[m]]; n = len(t.left_out)
     k.removed_rows, k.removed_reason, k.removed_same_as = np.r_[k.removed_rows, t.left_out], np.r_[k.removed_reason.astype("U20"), np.full(n, "other_label", "U20")], np.r_[k.removed_same_as, np.full(n, -1)]
     k.report["columns"], k.report["label"], k.report["removed"]["other_labels"] = t.columns, t.label, n; k.report["warnings"] = t.notes + k.report["warnings"]
-    k.report["codes"] = {c: v for c, v in t.codes.items() if len(v) <= 1000}
+    k.report["codes"] = {c: v if len(v) <= 1000 else f"{len(v)} values, not listed" for c, v in t.codes.items()}
     return k

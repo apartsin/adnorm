@@ -85,6 +85,8 @@ def clash(files, ns, out, form):
 
 
 def main(argv=None):
+    for q in (sys.stdout, sys.stderr):                                       # a console that cannot show a letter must not stop the run
+        if hasattr(q, "reconfigure"): q.reconfigure(errors="replace")
     p = parser(); a = p.parse_args(argv); opt = options(a, p)
     if not os.path.exists(a.data): p.error(f"not found: {a.data}")
     files = [a.data] if os.path.isfile(a.data) else [os.path.join(a.data, f) for f in sorted(os.listdir(a.data)) if ending(f) and os.path.isfile(os.path.join(a.data, f))]

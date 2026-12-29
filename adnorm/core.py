@@ -11,7 +11,7 @@ from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
 from .values import subjects, times, to_array
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 # why a row is not in the task: reason -> (label of the row, meaning)
 REASONS = {
@@ -319,13 +319,31 @@ def audit(X, y, is_train=None, **options):
     return R
 
 
+def _filled(X):
+    """Missing values as the column median, as in normalize()."""
+    m = np.isnan(X)
+    if not m.any(): return X
+    X = X.copy()
+    for j in np.flatnonzero(m.any(0)): X[m[:, j], j] = 0.0 if m[:, j].all() else np.median(X[~m[:, j], j])
+    return X
+
+
 def check_split(X_train, X_test, y_test, y_train=None):
     """Audit a benchmark's own split without changing it: counts of leaked rows, conflicts, repeats and dominant rows."""
-    X_train, X_test = np.asarray(X_train, float), np.asarray(X_test, float); y_test = np.asarray(y_test).ravel().astype(int)
-    y_train = np.zeros(len(X_train), int) if y_train is None else np.asarray(y_train).ravel().astype(int)
+    n = len(X_train)
+    if hasattr(X_train, "columns") and hasattr(X_test, "columns"):
+        import pandas as pd
+        if list(X_train.columns) != list(X_test.columns): raise ValueError("training and test data have different columns")
+        X = pd.concat([X_train, X_test], ignore_index=True)
+    else: X = np.concatenate([np.asarray(X_train), np.asarray(X_test)])
+    X = to_array(X)[0]; X_train, X_test = X[:n], X[n:]; y_test = np.asarray(y_test).ravel(); y_train = np.zeros(n, int) if y_train is None else np.asarray(y_train).ravel()
+    if len(y_test) != len(X_test) or len(y_train) != n: raise ValueError("one label per row is needed")
+    for v in (y_test, y_train):
+        if not set(np.unique(v).tolist()) <= {0, 1}: raise ValueError("the labels must be 0 (normal) and 1 (anomaly)")
+    y_test, y_train = y_test.astype(int), y_train.astype(int)
     a, b = row_ids(X_train, X_test); n, an = b[y_test == 0], b[y_test == 1]; normals = np.r_[a[y_train == 0], n]
     return {"test_normals": len(n), "test_anomalies": len(an), "anomalies_in_training": int((y_train == 1).sum()),
             "test_normals_also_in_training": int(np.isin(n, a).sum()), "test_anomalies_also_in_training": int(np.isin(an, a).sum()),
             "anomalies_equal_to_a_normal": int(np.isin(an, normals).sum()), "repeated_test_anomalies": len(an) - len(np.unique(an)),
             "largest_row_share_train": round(largest_share(a), 4), "largest_row_share_test_normals": round(largest_share(n), 4),
-            "one_feature_auc": None if np.isnan(auc := one_feature_auc(X_test[y_test == 0], X_test[y_test == 1])[0]) else round(auc, 4)}
+            "one_feature_auc": None if np.isnan(auc := one_feature_auc(*(lambda Z: (Z[y_test == 0], Z[y_test == 1]))(_filled(X_test)))[0]) else round(auc, 4)}
