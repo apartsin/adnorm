@@ -27,3 +27,6 @@ packages = ["adnorm"]
 
 [tool.setuptools.dynamic]
 version = {attr = "adnorm.core.__version__"}
+
+[tool.coverage.run]
+source_pkgs = ["adnorm"]

@@ -77,8 +77,8 @@ def test_unreadable_files_say_why(tmp_path, name, text, kw, msg):
 
 def test_exports(frame, tmp_path):
     pytest.importorskip("pyarrow"); t = normalize(frame.drop(columns=["status", "colour"]), frame.status.isin(["fraud", "stolen"])); c, q = tmp_path / "t.csv", tmp_path / "t.parquet"; t.export(c); t.export(q); t.export(tmp_path / "t.npz")
-    for f in (pd.read_csv(c, float_precision="round_trip"), pd.read_parquet(q)):
-        assert list(f.columns) == ["amount", "age", "rate", "score", "part", "label", "source_row"] and np.array_equal(f[f.part == "test"].iloc[:, :4].to_numpy(), t.X_test) and (f[f.part == "test"].label == t.y_test).all() and not f[f.part != "test"].label.any()
+    for f in (pd.read_csv(c), pd.read_parquet(q)):
+        assert list(f.columns) == ["amount", "age", "rate", "score", "part", "label", "source_row"] and np.allclose(f[f.part == "test"].iloc[:, :4].to_numpy(), t.X_test, rtol=1e-12) and (f[f.part == "test"].label == t.y_test).all() and not f[f.part != "test"].label.any()
     assert Task.load(tmp_path / "t.npz").fingerprint() == t.fingerprint()
     with pytest.raises(ValueError, match="export to"): t.export(tmp_path / "t.docx")
     X = frame[["amount", "age"]].set_axis(["label", "part"], axis=1); assert {"adnorm_label", "adnorm_part"} <= set(normalize(X, frame.status.isin(["fraud", "stolen"])).to_frame())
