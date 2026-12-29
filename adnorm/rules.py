@@ -107,14 +107,23 @@ def time_split(tn, ta, shares=(0.6, 0.2, 0.2)):
 
 
 # ------------------------------------------------------------------ triviality
-def severity(Xtr, X, bins=30):
-    """Largest per-feature rarity of each row relative to the training normals: tail position and near-empty histogram bin."""
+def severity(Xtr, X, bins=30, constants=False):
+    """Largest per-feature rarity of each row relative to the training normals: tail position and near-empty histogram bin.
+    constants: a column with one value in training makes every other value as rare as an empty bin; otherwise the column is skipped."""
     sev = np.zeros(len(X)); m = len(Xtr)
     for j in range(X.shape[1]):
         tr = np.sort(Xtr[:, j])
-        if tr[-1] - tr[0] < 1e-12: continue
+        if constants:
+            size = 1e-9 * max(abs(tr[0]), abs(tr[-1]))
+            if tr[-1] - tr[0] <= min(size, 1e-12):
+                sev = np.maximum(sev, np.where((X[:, j] < tr[0] - size) | (X[:, j] > tr[-1] + size), -np.log(1e-9), 0.0)); continue
+        elif tr[-1] - tr[0] < 1e-12: continue
         fb = np.searchsorted(tr, X[:, j], side="right") / m
-        cnt, edges = np.histogram(Xtr[:, j], bins=bins); dens = cnt / max(cnt.sum(), 1); b = np.clip(np.digitize(X[:, j], edges[1:-1]), 0, bins - 1)
+        u, v = Xtr[:, j], X[:, j]
+        try: cnt, edges = np.histogram(u, bins=bins)
+        except ValueError:                                                   # long numbers in a narrow range: measure from the smallest
+            u, v = u - tr[0], v - tr[0]; w = u.max(); cnt, edges = np.histogram(u / w, bins=bins); v = v / w
+        dens = cnt / max(cnt.sum(), 1); b = np.clip(np.digitize(v, edges[1:-1]), 0, bins - 1)
         sev = np.maximum(sev, np.maximum(-np.log(np.maximum(2 * np.minimum(fb, 1 - fb), 1.0 / (2 * m))), -np.log(dens[b] + 1e-9)))
     return sev
 
@@ -124,15 +133,15 @@ class EasyRule:
     cutoff lets `fpr` of the held-out normals through in each. Reads normals only."""
     CEILING = -np.log(1e-9)
 
-    def __init__(self, Xtr, Xhold, fpr=0.05):
-        self.fpr, self.Xtr, self.proj = fpr, Xtr, None; self.held = [severity(Xtr, Xhold)]
+    def __init__(self, Xtr, Xhold, fpr=0.05, constants=True):
+        self.fpr, self.Xtr, self.proj, self.constants = fpr, Xtr, None, constants; self.held = [severity(Xtr, Xhold, constants=constants)]
         try:
             sc = StandardScaler().fit(Xtr); p = PCA(n_components=0.95, whiten=True, random_state=0).fit(sc.transform(Xtr))
             self.proj = lambda A: p.transform(sc.transform(A)); self.Ptr = self.proj(Xtr); self.held.append(severity(self.Ptr, self.proj(Xhold)))
         except Exception: self.proj = None; self.held = self.held[:1]
 
     def score(self, X):
-        return [severity(self.Xtr, X)] + ([severity(self.Ptr, self.proj(X))] if self.proj else [])
+        return [severity(self.Xtr, X, constants=self.constants)] + ([severity(self.Ptr, self.proj(X))] if self.proj else [])
 
     def flag(self, scores, fpr=None):
         q = 1 - (self.fpr if fpr is None else fpr)

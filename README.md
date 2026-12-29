@@ -29,6 +29,17 @@ pip install git+https://github.com/apartsin/adnorm
 Needs Python 3.10 or later, numpy, scipy, scikit-learn and pandas. For `.parquet`, `.xlsx` and MATLAB 7.3 files, add the packages that read
 them: `pip install "adnorm[files] @ git+https://github.com/apartsin/adnorm"`.
 
+## Quick start
+
+```
+$ adnorm claims.csv --label status --anomaly fraud --out normalized/
+usable        claims
+              label: status = fraud against paid (80%), open (20%)
+1 of 1 usable; report: normalized/index.html
+```
+
+Open `normalized/index.html` for the report. The cleaned dataset is `normalized/claims.npz`.
+
 ## Use
 
 ```python
@@ -58,7 +69,7 @@ This writes into the output folder:
 |---|---|
 | `index.html`, `reports/NAME.html` | the report to read: verdicts, what was removed step by step, the easy anomalies, the most telling columns |
 | `NAME.npz` | one cleaned task per usable dataset; `--format csv` or `--format parquet` writes one table with the columns `part`, `label` and `source_row` |
-| `removed/NAME.csv` | every removed row: its place in the file, the reason, and the row it equals |
+| `removed/NAME.csv` | every removed row: its place in the file, the reason, and the row it equals. Rows are counted from 0, without the header line; the rows of a `--test` file follow those of the first file |
 | `summary.csv`, `report.json` | the same facts for a spreadsheet and for a program |
 
 ![Report of one dataset](https://raw.githubusercontent.com/apartsin/adnorm/main/examples/report.png)
@@ -68,15 +79,21 @@ are probably two versions of one source. For a `.csv` it prints what the label s
 (20%)`), so that you can judge whether the label names a real anomaly. Add `--drop-ids` to remove identifier columns
 and `--drop-leaks` to remove columns that give the label away.
 
+The command ends with exit code 0 when every dataset is usable and with 1 otherwise, so a script can tell. With `--audit`, 1 means that a file
+could not be read. It never overwrites an input file, and it names datasets that an earlier run left in the output folder.
+
 ## Files it reads
 
 | Ending | Layout |
 |---|---|
-| `.csv`, `.tsv` (also `.gz`, `.bz2`, `.xz`, `.zip`), `.parquet`, `.xlsx`, `.arff` | one row per record; `--label` names the label column. Text becomes integer codes, dates become seconds, except that dates in text files count as text |
+| `.csv`, `.tsv` (also `.gz`, `.bz2`, `.xz`, `.zip`), `.parquet`, `.xlsx`, `.arff` | one row per record; `--label` names the label column. Text becomes integer codes, in the order listed under `codes` in `report.json`; dates become seconds, except that dates in text files count as text |
 | `.npz`, `.mat` | arrays `X` and `y` (0 = normal, 1 = anomaly) |
 | `.npz`, `.mat` with a split | `train`, `test`, `train_labels`, `test_labels` |
 
-* **Which labels count.** Repeat `--anomaly` for several values. `--normal paid` alone makes every other value an anomaly. With both, rows with
+* **Numbers with marks.** A column with at least 90% numbers is read as numbers. Other entries, such as `?`, count as missing, and a warning names them.
+* **Long whole numbers.** Beyond 2^53 a computer number no longer holds every digit. When different values would become equal, their rank order
+  is used instead, with a warning.
+* **Which labels count.** Every value you name must occur in the file; spaces around a label are ignored. Repeat `--anomaly` for several values. `--normal paid` alone makes every other value an anomaly. With both, rows with
   any other label are left out.
 * **Separate files.** `adnorm train.csv --test test.csv` joins the two and makes a clean split.
 * **Audit only.** `adnorm train.csv --test test.csv --audit --out check/` writes the reports but no cleaned dataset, and says what is wrong
@@ -96,7 +113,7 @@ On the command line: `--group customer_id` or `--time date`. The named column is
 * **By subject:** all rows of a subject land in one part. The test part takes the subjects that have anomalies first, so its normals and
   anomalies come from the same kind of subjects. If they do not all fit, the anomalies of the other subjects are left out.
 * **By time:** the earliest 60% of the normals train, the next 20% validate, the latest test. Anomalies from before the test period are
-  left out.
+  left out. Dates in text are read as year-month-day, or with the day or month first when the data settle which; otherwise the file is refused.
 
 ## Example: 35 ADBench tables
 
@@ -114,7 +131,8 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 5. **Split:** at most 6,000 normals, 60/20/20 into train, validation and test, at random unless you name subjects or a time. No row occurs in two parts. All anomalies go to
    the test part.
 6. **Easy anomalies** are removed: those that a simple threshold catches on one column, or on one axis after a PCA rotation.
-   The rule measures how far a value lies in the tail, or in an empty gap, of the training normals, and takes the rarest
+   The rule measures how far a value lies in the tail, or in an empty gap, of the training normals (when they all share one value, any other
+   value counts as a gap), and takes the rarest
    column (or axis) of each row. The threshold lets 5% of the held-out normals through; no anomaly is used to set it. `easy="keep"` only reports them; `easy="drop-both"` also removes the normals the rule flags, as in
    a two-stage system.
 7. **Anomaly rate** in the test part is capped at 50%.
@@ -143,6 +161,8 @@ These checks never change the verdict, and by default they change no data. They 
   the sum pledged is below the goal. `leaks="drop"` removes these columns before rows are compared: every column of the first
   kind, repeated subjects included, and for each pair the column that says more about the label on its own. `leaks="ignore"`
   skips the checks. A strong but genuine signal can look the same, so read the warning before you drop anything.
+* **Short number format.** Many models and files store numbers as float32, which keeps about seven digits. The report warns when different rows, such as
+  rows with time stamps, would become equal that way. Subtract the smallest value of the long column, or scale it, before you convert.
 * **Anomaly diversity.** `report["diversity"]` describes the anomalies that remain. `spread` is the typical distance between two
   anomalies divided by that between two normals: about 1 when they scatter like the normals, and far below 1 when they form one
   tight cluster (warning below 0.5). `groups` is the effective number of groups they form. A result on one tight cluster speaks
@@ -180,6 +200,10 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.6.0** Fixes after an outside review. No input file is overwritten; subject ids that are read as numbers in one place and as text in another
+  are one subject; numbers with a few text marks, decimals, durations and very long whole numbers are read correctly; ambiguous dates, label values that do
+  not occur and array labels other than 0 and 1 are refused. **One change of the cleaning:** a value that differs from a column that is constant in training is now
+  easy. This changes the output only for tables with such columns.
 * **0.5.1** Fuller package details; the code is that of 0.5.0.
 * **0.5.0** HTML reports; a list of every removed row and the source position of every kept one; more file formats, separate training and test
   files, several label values; export to `.csv` and `.parquet`; split by subject or time; audit only. With the default options the cleaned

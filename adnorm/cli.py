@@ -1,11 +1,13 @@
 """adnorm DATA_OR_FOLDER --out DIR : normalize one table or every supported file in a folder."""
 import argparse
 import csv
+import inspect
 import json
 import os
 import sys
+from urllib.parse import quote
 
-from .core import PRESETS, __version__, check_split
+from .core import OPTIONS, PRESETS, __version__, check_split, normalize
 from .flags import same_columns
 from .io import FORMATS, ending, normalize_table, read_table, stem
 from .report import html_index, html_report
@@ -67,6 +69,21 @@ def write(path, text):
     with open(path, "w", encoding="utf-8", newline="\n") as f: f.write(text)
 
 
+def names(files):
+    """One name per file, unique also where upper and lower case do not count."""
+    out, used = [], set()
+    for f in files:
+        n = next(q for q in (stem(f), os.path.basename(f), *(f"{os.path.basename(f)}_{i}" for i in range(2, len(files) + 2))) if q.casefold() not in used); used.add(n.casefold()); out.append(n)
+    return out
+
+
+def clash(files, ns, out, form):
+    """The first input file that the output would overwrite, or None."""
+    same = lambda q: os.path.normcase(os.path.realpath(q)); own = {same(f): f for f in files}
+    new = [os.path.join(out, q) for q in ("index.html", "report.json", "summary.csv")] + [os.path.join(out, *q) for n in ns for q in ((f"{n}.{form}",), ("removed", n + ".csv"), ("reports", n + ".html"))]
+    return next((own[same(q)] for q in new if same(q) in own), None)
+
+
 def main(argv=None):
     p = parser(); a = p.parse_args(argv); opt = options(a, p)
     if not os.path.exists(a.data): p.error(f"not found: {a.data}")
@@ -74,22 +91,23 @@ def main(argv=None):
     if not files: p.error(f"no supported file found ({', '.join(FORMATS)})")
     if a.test and len(files) > 1: p.error("--test goes with one data file, not with a folder")
     if a.group and a.time: p.error("--group and --time exclude each other")
+    unknown = set(opt) - set(inspect.signature(normalize).parameters) - set(OPTIONS)
+    if unknown: p.error(f"unknown option: {', '.join(sorted(unknown))}")
+    ns = names(files); hit = clash(files + [a.test] * bool(a.test), ns, a.out, a.format) if a.out else None
+    if hit: p.error(f"the output would overwrite the input file {hit}; choose another folder with --out")
     if a.out: os.makedirs(a.out, exist_ok=True)
-    rows, tables, reports = [], {}, {}
-    for f in files:
-        name = stem(f)
-        if name in reports: name = os.path.basename(f)
+    rows, tables, reports, written = [], {}, {}, []
+    for f, name in zip(files, ns):
         try:
             t = read_table(f, a.label, a.anomaly, a.normal, [c for c in a.drop.split(",") if c], a.group, a.time, a.test); k = normalize_table(t, preset=a.preset, **opt); R = k.report
             if a.audit and t.is_train is not None: R["own_split"] = check_split(t.X[t.is_train], t.X[~t.is_train], t.y[~t.is_train], t.y[t.is_train])
-        except TypeError as e: p.error(str(e))
         except Exception as e: R, k = {"verdict": "not processed", "reasons": [str(e) or type(e).__name__], "warnings": []}, None
         else:
             if len(files) > 1: tables[name] = t.X[:20000].copy()
             if a.out:
-                if not a.audit and (k.usable or a.write_all): k.export(os.path.join(a.out, f"{name}.{a.format}"))
+                if not a.audit and (k.usable or a.write_all): k.export(os.path.join(a.out, f"{name}.{a.format}")); written.append(f"{name}.{a.format}")
                 os.makedirs(os.path.join(a.out, "removed"), exist_ok=True); k.removed_frame().to_csv(os.path.join(a.out, "removed", name + ".csv"), index=False)
-                if not a.no_html: write(os.path.join(a.out, "reports", name + ".html"), html_report(k, name, removed=f"../removed/{name}.csv", back="../index.html"))
+                if not a.no_html: write(os.path.join(a.out, "reports", name + ".html"), html_report(k, name, removed=f"../removed/{quote(name)}.csv", back="../index.html"))
         reports[name] = R; print(f"{R['verdict']:14s}{name}" + "".join(f"\n              - {q}" for q in R["reasons"] + R["warnings"]), flush=True)
         if R.get("label"): print(f"              label: {meaning(R['label'])}", flush=True)
         if "own_split" in R: print("              its own split: " + ("; ".join(split_findings(R["own_split"])) or "no problem found"), flush=True)
@@ -100,10 +118,12 @@ def main(argv=None):
     known = {q[:2] for q in pairs}; similar = [q for q in same_columns(tables) if q[:2] not in known and q[1::-1] not in known] if len(tables) > 1 else []
     for x, z, s, n in similar: print(f"SIMILAR       {x} and {z}: {s:.0%} of {n} columns hold the same values; probably one source")
     if a.out:
-        write(os.path.join(a.out, "report.json"), json.dumps({"adnorm": __version__, "same_data": pairs, "same_columns": similar, "datasets": reports}, indent=1))
+        write(os.path.join(a.out, "report.json"), json.dumps({"adnorm": __version__, "same_data": pairs, "same_columns": similar, "written": written, "datasets": reports}, indent=1))
         with open(os.path.join(a.out, "summary.csv"), "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, list(dict.fromkeys(q for r in rows for q in r))); w.writeheader(); w.writerows(rows)
         if not a.no_html: write(os.path.join(a.out, "index.html"), html_index(reports, pairs, similar))
+        for q in (f"{n}.{e}" for n in ns for e in ("npz", "csv", "parquet")):
+            if q not in written and os.path.exists(os.path.join(a.out, q)): print(f"OLD FILE      {q} was not written by this run")
     n = sum(r["verdict"] == "usable" for r in rows); print(f"{n} of {len(rows)} usable" + (f"; report: {os.path.join(a.out, 'index.html')}" if a.out and not a.no_html else ""))
     return 0 if n == len(rows) or (a.audit and not any(r["verdict"] == "not processed" for r in rows)) else 1
 

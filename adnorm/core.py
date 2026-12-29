@@ -9,8 +9,9 @@ import numpy as np
 
 from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
+from .values import subjects, times, to_array
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 # why a row is not in the task: reason -> (label of the row, meaning)
 REASONS = {
@@ -109,6 +110,11 @@ def verify(task, max_rate=0.5, match="exact"):
     return bad
 
 
+# the options of normalize() and their defaults
+OPTIONS = dict(match="exact", missing="median", drop_columns=True, normal_copies="collapse", max_row_share=0.01, easy="drop", easy_fpr=0.05, max_easy=0.9,
+               max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source",
+               id_columns="warn", leaks="warn", diversity=True)
+
 PRESETS = {
     "default": {},
     # the released ADReal benchmark, bit for bit: float32 identity, copies of normals kept, conflicts checked after subsampling
@@ -120,10 +126,19 @@ def _key(v, columns, X, what):
     """groups= or time=: one value per row, or the name of a column. Returns (values, position of the column or None)."""
     if isinstance(v, str):
         if columns is None or v not in columns: raise ValueError(f"{what}: no column '{v}'")
-        j = list(columns).index(v); return np.asarray(X)[:, j], j
+        j = list(columns).index(v); return (X.iloc[:, j].to_numpy() if hasattr(X, "iloc") else np.asarray(X)[:, j]), j
     v = np.asarray(v).ravel()
     if len(v) != len(X): raise ValueError(f"{what} needs one value per row")
     return v, None
+
+
+def _without(X, j):
+    """X with column j set to zero: the column that only names the subject or the time."""
+    if j is None: return X
+    X = X.copy()
+    if hasattr(X, "columns"): X.isetitem(j, 0.0)
+    else: X[:, j] = 0
+    return X
 
 
 def normalize(X, y, preset="default", columns=None, groups=None, time=None, **options):
@@ -152,9 +167,7 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
     min_normals      800 held-out normals and min_anomalies 100 test anomalies, otherwise 'too small'
     seed             split and subsampling of normals; cap_seed: subsampling of anomalies
     """
-    o = dict(match="exact", missing="median", drop_columns=True, normal_copies="collapse", max_row_share=0.01, easy="drop", easy_fpr=0.05, max_easy=0.9,
-             max_one_feature_auc=0.95, max_normals=6000, max_rate=0.5, min_normals=800, min_anomalies=100, seed=0, cap_seed=1, conflicts_in="source",
-             id_columns="warn", leaks="warn", diversity=True)
+    o = dict(OPTIONS)
     if preset not in PRESETS: raise ValueError(f"preset must be one of {sorted(PRESETS)}")
     o.update(PRESETS[preset]); unknown = set(options) - set(o)
     if unknown: raise TypeError(f"unknown option: {', '.join(sorted(unknown))}")
@@ -170,17 +183,14 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
         key, own = _key(groups if kind == "group" else time, columns, X, "groups" if kind == "group" else "time")
         import pandas as pd
         if pd.isna(key).any(): raise ValueError(f"missing values in {'groups' if kind == 'group' else 'time'}")
-        if kind == "group": key = pd.factorize(key)[0]
-        elif key.dtype.kind not in "iufM": key = pd.to_datetime(pd.Series(key)).to_numpy()
-        if own is not None:                                                  # the column only names the subject or the time
-            X = X.copy()
-            if hasattr(X, "columns"): X[X.columns[own]] = 0.0
-            else: X[:, own] = 0
-    X = np.asarray(X, float); y = np.asarray(y).ravel()
+        key = pd.factorize(subjects(key))[0] if kind == "group" else times(key)
+        X = _without(X, own)
+    X, notes = to_array(X); y = np.asarray(y).ravel()
     if X.ndim != 2 or len(X) != len(y): raise ValueError("X must be a table with one label per row")
     if columns is not None and len(columns) != X.shape[1]: raise ValueError("columns must name every column of X")
     if not set(np.unique(y).tolist()) <= {0, 1}: raise ValueError("labels must be 0 (normal) and 1 (anomaly)")
-    y = y.astype(int); rem, warn, trivial, small = {}, [], [], []
+    if not 0 < o["max_rate"] <= 1: raise ValueError("max_rate must lie above 0 and at most 1")
+    y = y.astype(int); rem, warn, trivial, small = {}, notes, [], []
     src = {"rows": len(X), "features": X.shape[1], "normals": int((y == 0).sum()), "anomalies": int((y == 1).sum())}
     if min(src["normals"], src["anomalies"]) == 0: raise ValueError("the data needs both normals and anomalies")
 
@@ -239,7 +249,7 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
     # 6. triviality
     tri = {"marker_share": round(marker_share(Xn, Xa), 4)}; prof = None
     if len(Xa):
-        rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"]); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4); prof = _rarity(rule, s)
+        rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"], constants=o["match"] == "exact"); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4); prof = _rarity(rule, s)
         lo, hi = (float(rule.flag(s, o["easy_fpr"] * f).mean()) for f in (0.5, 2)); tri["easy_share_at_half_and_double_cutoff"] = [round(lo, 4), round(hi, 4)]
         if rule.blind: warn.append("the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured")
         if hi - lo > 0.5: warn.append(f"the easy share depends on the cutoff: {lo:.0%} at half, {hi:.0%} at double")
@@ -250,14 +260,14 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
             Xval, Xtn, idp[1], idp[2] = Xval[~mh[:nv]], Xtn[~mh[nv:]], idp[1][~mh[:nv]], idp[2][~mh[nv:]]
 
     # 7. anomaly rate
-    cap = int(len(Xtn) * o["max_rate"] / (1 - o["max_rate"])); rem["by_rate_cap"] = max(0, len(Xa) - cap)
+    cap = int(len(Xtn) * o["max_rate"] / (1 - o["max_rate"])) if o["max_rate"] < 1 else len(Xa); rem["by_rate_cap"] = max(0, len(Xa) - cap)
     if len(Xa) > cap: c = np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False); out_("over_rate_cap", np.delete(ra, c)); Xa, ra = Xa[c], ra[c]
     auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(out)]
     tri["one_feature_auc"] = None if np.isnan(auc) else round(auc, 4); tri["best_feature"] = keep[j] if j >= 0 else None
     if len(Xa) and rule.proj:                                            # the same check on the axes of the PCA rotation
         ax, a = one_feature_auc(rule.proj(np.vstack([Xval, Xtn])), rule.proj(Xa)); tri["one_axis_auc"] = None if np.isnan(ax) else round(ax, 4)
         if o["max_one_feature_auc"] and ax >= o["max_one_feature_auc"]: trivial.append(f"principal component {a} alone separates the remaining anomalies (AUC {ax:.2f})")
-    if o["max_one_feature_auc"] and auc >= o["max_one_feature_auc"]: trivial.append(f"column {keep[j]} alone separates the remaining anomalies (AUC {auc:.2f})")
+    if o["max_one_feature_auc"] and auc >= o["max_one_feature_auc"]: trivial.append(f"{cname(keep[j]) if columns is None else 'column ' + cname(keep[j])} alone separates the remaining anomalies (AUC {auc:.2f})")
 
     div = anomaly_diversity(Xtr, Xa) if o["diversity"] else {"spread": None, "groups": None}
     if div["spread"] is not None and div["spread"] < 0.5: warn.append(f"the anomalies form one tight cluster (spread {div['spread']:.2f} of that of the normals): results speak for one kind of anomaly")
@@ -269,9 +279,10 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
         if largest_share(i) > max(0.05, 1.5 / max(len(i), 1)): warn.append(f"one row makes up {largest_share(i):.0%} of the {n} normals")
     if rem["label_conflicts"] >= 0.5 * src["anomalies"]: warn.append(f"{rem['label_conflicts'] / src['anomalies']:.0%} of the anomalies equal a normal row: these columns cannot tell the classes apart")
     if tri["marker_share"] >= 0.5: warn.append(f"{tri['marker_share']:.0%} of the anomalies carry a category value that no normal has")
-    f32 = row_ids(*(np.asarray(a, np.float32) for a in (np.vstack([Xtr, Xval, Xtn]), Xa)))
-    n32 = int(np.isin(f32[1], f32[0]).sum()) if o["match"] == "exact" else 0
-    if n32: warn.append(f"{n32} anomalies equal a normal once the data is cast to float32; shift or scale the large columns first")
+    if o["match"] == "exact":                                            # many models and files use float32: do different rows stay different?
+        with np.errstate(over="ignore"): a, b, c, d = row_ids(*(np.asarray(q, np.float32) for q in (Xtr, Xval, Xtn, Xa)))
+        n32, m32 = int(np.isin(d, np.r_[a, b, c]).sum()), int(np.isin(b, a).sum() + np.isin(c, np.r_[a, b]).sum()) if o["normal_copies"] == "collapse" else 0
+        if n32 or m32: warn.append(f"stored as float32, {n32} anomalies would equal a normal row and {m32} validation or test normals a row of an earlier part; shift or scale the long numbers first")
     task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)], {}, rtr, rval, np.r_[rtn, ra],
                 np.concatenate([q[0] for q in gone_]), np.repeat([q[1] for q in gone_], [len(q[0]) for q in gone_]), np.concatenate([q[2] for q in gone_]))
     broken = verify(task, o["max_rate"], o["match"])
@@ -300,7 +311,11 @@ def audit(X, y, is_train=None, **options):
     """What would normalize() do? Returns its report and changes nothing. With `is_train` (True for the training rows of a benchmark's own
     split) the report also says under "own_split" what is wrong with that split. Takes every option of normalize()."""
     R = normalize(X, y, **options).report
-    if is_train is not None: m = np.asarray(is_train, bool).ravel(); X, y = np.asarray(X, float), np.asarray(y).ravel(); R["own_split"] = check_split(X[m], X[~m], y[~m], y[m])
+    if is_train is not None:
+        m = np.asarray(is_train, bool).ravel(); y = np.asarray(y).ravel(); c = options.get("columns"); c = list(X.columns) if c is None and hasattr(X, "columns") else c
+        for q in ("groups", "time"):
+            if isinstance(options.get(q), str): X = _without(X, list(c).index(options[q]))
+        X = to_array(X)[0]; R["own_split"] = check_split(X[m], X[~m], y[~m], y[m])
     return R
 
 
@@ -313,4 +328,4 @@ def check_split(X_train, X_test, y_test, y_train=None):
             "test_normals_also_in_training": int(np.isin(n, a).sum()), "test_anomalies_also_in_training": int(np.isin(an, a).sum()),
             "anomalies_equal_to_a_normal": int(np.isin(an, normals).sum()), "repeated_test_anomalies": len(an) - len(np.unique(an)),
             "largest_row_share_train": round(largest_share(a), 4), "largest_row_share_test_normals": round(largest_share(n), 4),
-            "one_feature_auc": round(one_feature_auc(X_test[y_test == 0], X_test[y_test == 1])[0], 4)}
+            "one_feature_auc": None if np.isnan(auc := one_feature_auc(X_test[y_test == 0], X_test[y_test == 1])[0]) else round(auc, 4)}
