@@ -23,11 +23,11 @@ No step looks at the score of any detector, so the result does not favor a metho
 ## Install
 
 ```
-pip install adnorm
+pip install git+https://github.com/apartsin/adnorm
 ```
 
 Needs Python 3.10 or later, numpy, scipy, scikit-learn and pandas. For `.parquet`, `.xlsx` and MATLAB 7.3 files, add the packages that read
-them: `pip install "adnorm[files]"`.
+them: `pip install "adnorm[files] @ git+https://github.com/apartsin/adnorm"`.
 
 ## Use
 
@@ -180,7 +180,7 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
-* **0.5.1** First version on PyPI; the code is that of 0.5.0.
+* **0.5.1** Fuller package details; the code is that of 0.5.0.
 * **0.5.0** HTML reports; a list of every removed row and the source position of every kept one; more file formats, separate training and test
   files, several label values; export to `.csv` and `.parquet`; split by subject or time; audit only. With the default options the cleaned
   tasks and verdicts are those of 0.4.0, checked on 830 datasets.
