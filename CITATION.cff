@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: If you use adnorm, please cite it.
 title: "adnorm: normalize anomaly-detection datasets before measuring anything on them"
-version: 0.6.1
+version: 0.6.2
 license: MIT
 authors:
   - family-names: Apartsin

@@ -15,7 +15,7 @@ FORMATS = (".npz", *(t + p for t in TEXT for p in PACKED), ".parquet", ".xlsx", 
 
 @dataclass
 class Table:
-    """A labeled table. rows: where each row stood in the file, counted from 0 (rows of a second file follow those of the first).
+    """A labeled table. rows: where each row stood in the file, counted from 0 without the header and without blank lines (rows of a second file follow those of the first).
     notes: what the reader had to decide about a column. codes: the text values of a text column, in the order of their codes.
     is_train: rows of the training part, when the file or a second file says so. left_out: rows whose label was not asked for."""
     X: np.ndarray
@@ -96,7 +96,9 @@ def _text(path, sep):
 def _frame(path):
     import pandas as pd
     e = ending(path)
-    if e.startswith(TEXT): return _text(path, "\t" if e.startswith(".tsv") else ",")
+    if e.startswith(TEXT):
+        try: return _text(path, "\t" if e.startswith(".tsv") else ",")
+        except UnicodeDecodeError: raise ValueError("the file is not stored as UTF-8 text; save it as UTF-8") from None
     if e == ".parquet":
         try: return pd.read_parquet(path)
         except ImportError: _need("pyarrow", "a .parquet file")
@@ -169,7 +171,8 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
     """
     if ending(path) is None: raise ValueError(f"cannot read '{os.path.basename(str(path))}'; supported: {', '.join(e for e in FORMATS)}")
     if test is not None and ending(test) is None: raise ValueError(f"cannot read '{os.path.basename(str(test))}'; supported: {', '.join(e for e in FORMATS)}")
-    if anomaly is None and normal is None: anomaly = "1"
+    default = anomaly is None and normal is None
+    if default: anomaly = "1"
     import pandas as pd
     if ending(path) in (".npz", ".mat"):
         if groups or time: raise ValueError("a column for groups or time needs a table file such as .csv or .parquet")
@@ -194,12 +197,13 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
     df.columns = [str(c) for c in df.columns]
     if df.columns.duplicated().any(): raise ValueError(f"two columns are called '{df.columns[df.columns.duplicated()][0]}'")
     for what, c in [("label", label), *[("groups", groups)] * bool(groups), *[("time", time)] * bool(time), *[("drop", d) for d in drop]]:
-        if c not in df: raise ValueError(f"no {what} column '{c}'; columns: {', '.join(df.columns[:12])}")
+        if c not in df: raise ValueError(f"no {what} column '{c}'; columns: {', '.join(df.columns[:12])}" + ("; the file seems to use ';' between the values, save it with commas" if len(df.columns) == 1 and ";" in df.columns[0] else ""))
     if label in (groups, time) or label in drop: raise ValueError(f"the label column '{label}' cannot also be dropped or name the subject or the time")
     if ending(path) not in (".parquet", ".arff"):                            # in a text file, a label, subject or time written as NA is missing
         for c in [q for q in (label, groups, time) if q and df[q].dtype.kind not in "biufM"]: df[c] = df[c].where(~df[c].astype(str).str.strip().str.lower().isin(GONE))
     y = df.pop(label)
     if y.isna().any(): y = _read_as_missing(y, [path] + ([test] if test is not None else []), label, _list(anomaly) + _list(normal))
+    if default and {_word(q) for q in y.unique()} == {"1", "-1"}: raise ValueError("the labels are 1 and -1: in scikit-learn 1 is the normal class and -1 the anomaly, elsewhere it is the reverse; name the label value of an anomaly (anomaly='-1' in Python, --anomaly=-1 on the command line)")
     a, n = _split_labels(y, anomaly, normal); keep = a | n; v = y[n].map(_word).value_counts(normalize=True)
     says = {"column": label, "anomaly": ", ".join(_list(anomaly)) or f"not {', '.join(_list(normal))}", "normal": {k: round(float(q), 3) for k, q in v.head(5).items()}, "normal_values": int(len(v))}
     g, t = (df.pop(c)[keep].to_numpy() if c else None for c in (groups, time))
@@ -211,7 +215,7 @@ def read_table(path, label="label", anomaly=None, normal=None, drop=(), groups=N
     return Table(X, a[keep].astype(int), list(df.columns), rows, None if tr is None else tr[keep], g, t, np.flatnonzero(~keep), says, notes, codes)
 
 
-def load_table(path, label="label", anomaly="1", drop=(), **more):
+def load_table(path, label="label", anomaly=None, drop=(), **more):
     """(X, y, column names) of a file. Takes every option of read_table()."""
     t = read_table(path, label, anomaly, drop=drop, **more); return t.X, t.y, t.columns
 

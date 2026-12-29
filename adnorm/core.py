@@ -11,7 +11,7 @@ from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
 from .values import subjects, times, to_array
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 # why a row is not in the task: reason -> (label of the row, meaning)
 REASONS = {
@@ -203,11 +203,12 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
             X = np.where(fin, X, np.nan)
             for j in np.flatnonzero(~fin.all(axis=0)): c = X[:, j]; c[np.isnan(c)] = np.nanmedian(c) if fin[:, j].any() else 0.0
     del fin
-    cname = (lambda j: f"column {j}") if columns is None else (lambda j: f"'{columns[j]}'"); ids_ = id_columns(X, columns); subj = subject_columns(X, y, ids_)
+    cname = (lambda j: f"column {j}") if columns is None else (lambda j: f"'{columns[j]}'"); ids_ = id_columns(X, columns); subj = subject_columns(*_distinct(X, y), ids_)
+    if src["anomalies"] > src["normals"]: warn.append(f"more anomalies ({src['anomalies']}) than normals ({src['normals']}): check that the label is read the right way round")
     dropped = ids_ if o["id_columns"] == "drop" else []
     if ids_: warn.append(f"{', '.join(map(cname, ids_[:8]))}{' and others' if len(ids_) > 8 else ''} {'looks like an identifier' if len(ids_) == 1 else 'look like identifiers'}" + (" and was removed" if len(ids_) == 1 else " and were removed") * bool(dropped))
     for j, a, b in subj: warn.append(f"rows with the same value of {cname(j)} mostly carry one label ({a:.0%}, by chance {b:.0%}): records of one subject can land in training and test")
-    ent, pairs, leaky = leak_columns(X, y) if o["leaks"] != "ignore" else ([], [], []); gone = " (removed)" if o["leaks"] == "drop" else ""; named = {j for j, _, _ in subj}
+    ent, pairs, leaky = leak_columns(*_distinct(X, y, ids_)) if o["leaks"] != "ignore" else ([], [], []); gone = " (removed)" if o["leaks"] == "drop" else ""; named = {j for j, _, _ in subj}
     leaky = sorted({*leaky, *named}) if o["leaks"] == "drop" else []; dropped_leaks = leaky
     for j, a, b in ent:
         if j not in named: warn.append(f"rows with the same value of {cname(j)} carry one label ({a:.0%}, by chance {b:.0%}): the value names the subject behind the row{gone}")
@@ -249,6 +250,7 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
     # 6. triviality
     tri = {"marker_share": round(marker_share(Xn, Xa), 4)}; prof = None
     if len(Xa):
+        if np.abs(Xtr).max(initial=0) > 1e150: raise ValueError("the training normals hold infinite or extremely large values that missing='zero' keeps; use missing='median' or replace them first")
         rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"], constants=o["match"] == "exact"); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4); prof = _rarity(rule, s)
         lo, hi = (float(rule.flag(s, o["easy_fpr"] * f).mean()) for f in (0.5, 2)); tri["easy_share_at_half_and_double_cutoff"] = [round(lo, 4), round(hi, 4)]
         if rule.blind: warn.append("the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured")
@@ -305,6 +307,14 @@ def _rarity(rule, s, top=4.0, bins=32):
     n, a = (np.minimum(np.maximum.reduce([v / c for v, c in zip(x, q)]), top) for x in (rule.held, s))
     h = lambda v: np.histogram(-v, -e[::-1])[0][::-1].tolist()               # a row exactly at the cutoff is not easy: it belongs to the bin below
     return {"edges": [round(float(v), 4) for v in e], "normals": h(n), "anomalies": h(a), "measured": not rule.blind}
+
+
+def _distinct(X, y, without=()):
+    """One row for every different pair of row and label, so that plain copies do not look like repeated subjects. `without`: columns that do
+    not count as a difference (row numbers); they stay in the result."""
+    Z = np.delete(X, list(without), axis=1) if 0 < len(without) < X.shape[1] else X
+    k = first_rows(row_ids(Z)[0] * 2 + y)
+    return (X, y) if len(k) == len(X) else (X[k], y[k])
 
 
 def audit(X, y, is_train=None, **options):

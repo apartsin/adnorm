@@ -93,9 +93,11 @@ could not be read. It never overwrites an input file, and it names datasets that
 * **Numbers with marks.** A column with at least 90% numbers is read as numbers. Other entries, such as `?`, count as missing, and a warning names them.
 * **Missing values.** An empty cell is missing. In a column of numbers, `NA`, `NaN`, `None` and `null` are missing too. In a column of text they stay a value
   of their own, with a warning, because `None` is often a real category.
+* **Numbers written as text.** `1,234`, `12%`, `$15` or `3,14` are read as text, in alphabetical order, with a warning. Write plain numbers.
 * **Long whole numbers.** Beyond 2^53 a computer number no longer holds every digit. When different values would become equal, their rank order
   is used instead, with a warning.
 * **Malformed files are refused:** rows with more fields than the first line has names, two columns with one name, or arrays whose numbers of rows and labels differ.
+* **Labels 1 and -1** are refused unless you name the anomaly: `--anomaly=-1` for scikit-learn's convention, `--anomaly=1` for the reverse.
 * **Which labels count.** Every value you name must occur in the file; spaces around a label are ignored. Repeat `--anomaly` for several values. `--normal paid` alone makes every other value an anomaly. With both, rows with
   any other label are left out.
 * **Separate files.** `adnorm train.csv --test test.csv` joins the two and makes a clean split.
@@ -127,7 +129,8 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 
 ## What it does, in order
 
-1. **Missing values** become the column median (`missing="zero"` or `"error"` to change). Constant columns and exact copies
+1. **Missing values** become the column median (`missing="zero"` or `"error"` to change). The median is taken over all rows of the table, because rows are
+   compared before the split; fill the values yourself first if your study needs a median of the training rows only. Constant columns and exact copies
    of a column are dropped.
 2. **Copies of normal rows** are collapsed to one row (`normal_copies="cap"` or `"keep"` to change).
 3. **Label conflicts:** every anomaly identical to any normal row of the source is removed.
@@ -204,6 +207,10 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.6.2** Fixes after a third outside review. Text files with the labels 1 and -1 are refused until you name the anomaly, because scikit-learn uses 1 for the normal
+  class; a warning when anomalies outnumber normals. Tables with repeated rows no longer cause false warnings about leaking columns. New warnings and clear
+  messages for numbers with separators, units or currency signs, times without a date, files that are not UTF-8 or use `;`. The helper functions accept data frames
+  and missing values. Cleaned tasks and verdicts are those of 0.6.1 for the same numbers.
 * **0.6.1** Fixes for reading files, after a second outside review. Now refused: rows that end in an extra separator (the label could come from the wrong column),
   years of two digits, workbooks with several sheets, repeated column names. Now read correctly: long whole numbers in columns with gaps and in arrays, subjects whose
   names differ only by a space, `None` as a category, date columns of `.parquet` files. `check_split` checks its labels and allows missing values.

@@ -9,6 +9,11 @@ import numpy as np
 ID_WORDS = {"id", "ids", "uid", "uuid", "guid", "pid", "identifier"}
 
 
+def _table(X):
+    """An array of numbers from an array or a data frame."""
+    return X if isinstance(X, np.ndarray) and X.dtype.kind == "f" else np.asarray(X, float)
+
+
 def words(name):
     return [w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+|#", str(name))]
 
@@ -22,9 +27,10 @@ def id_name(name):
 def id_columns(X, names=None, min_values=20):
     """Positions of columns that look like identifiers: by name, when the column has more than `min_values` distinct values, or
     because the values are row numbers (whole, at least 99% distinct, and without large gaps)."""
-    out = []
+    X = _table(X); out = []
     for j in range(X.shape[1]):
-        c = X[:, j]; u = np.unique(c)
+        c = X[:, j]; c = c[np.isfinite(c)]; u = np.unique(c)
+        if not len(u): continue
         named = names is not None and id_name(names[j]) and len(u) > min_values
         if named or (len(c) >= 100 and len(u) >= 0.99 * len(c) and u[-1] - u[0] < 2 * len(c) and np.all(u == np.round(u))): out.append(j)
     return out
@@ -91,7 +97,7 @@ def label_pair(X, y, min_auc=0.99, min_gain=0.05, max_rows=1500, max_columns=150
 def leak_columns(X, y, max_pairs=10):
     """Everything that gives the label away without being an ordinary signal: (entity_columns, pairs, columns to drop). After a pair is
     found, its column that says more about the label on its own is set aside and the search goes on, up to `max_pairs` times."""
-    ent = entity_columns(X, y); left = [j for j in range(X.shape[1]) if j not in {e[0] for e in ent}]; pairs, drop = [], [e[0] for e in ent]
+    X, y = _table(X), np.asarray(y).ravel().astype(int); ent = entity_columns(X, y); left = [j for j in range(X.shape[1]) if j not in {e[0] for e in ent}]; pairs, drop = [], [e[0] for e in ent]
     while len(left) > 1 and len(pairs) < max_pairs:
         p = label_pair(X[:, left], y)
         if p is None: break
@@ -115,6 +121,9 @@ def anomaly_diversity(X_normal, X_anomaly, max_rows=350, seed=0):
     spread: median distance between two anomalies divided by the median distance between two normals (well below 1: one tight cluster).
     groups: effective number of groups of anomalies, 1 when they form no more groups than a single Gaussian cloud would."""
     from scipy.spatial.distance import pdist
+    X_normal, X_anomaly = _table(X_normal), _table(X_anomaly)
+    if not (np.isfinite(X_normal).all() and np.isfinite(X_anomaly).all()):   # missing values count as the median of the normals
+        f = np.isfinite(X_normal); med = np.array([np.median(c[m]) if m.any() else 0.0 for c, m in zip(X_normal.T, f.T)]); X_normal, X_anomaly = (np.where(np.isfinite(q), q, med) for q in (X_normal, X_anomaly))
     if min(len(X_normal), len(X_anomaly)) < 20: return {"spread": None, "groups": None}
     r = np.random.default_rng(seed); mu, sd = X_normal.mean(0), X_normal.std(0) + 1e-9
     N, A = (np.clip((X[r.permutation(len(X))[:max_rows]] - mu) / sd, -5, 5) for X in (X_normal, X_anomaly))

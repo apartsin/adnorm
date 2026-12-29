@@ -34,6 +34,19 @@ def _seconds(v, name):
     s[~gone] = inv.ravel(); return s, f"'{name}' holds times too fine to store exactly; their rank order is used instead", None
 
 
+NUMBER = re.compile(r"([$\u20ac\u00a3\u00a5]?)\s?[+-]?(?:\d{1,3}(?:[ ,.\u00a0]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s?(%|[$\u20ac\u00a3\u00a5]|[A-Za-z]{1,3})?")
+
+
+def _looks_like_numbers(s, n, name):
+    """A warning for numbers written with separators, a currency, a percent sign or one unit: they are read as text."""
+    m = [q for q in (NUMBER.fullmatch(t) for t in s) if q]
+    unit = {}
+    for q in m: unit[q[2] or ""] = unit.get(q[2] or "", 0) + 1
+    if len(m) and len(m) == sum(unit.values()) and len([u for u in unit if u.isalpha()]) <= 1 and len(m) >= 0.9 * n and len(set(q[0] for q in m)) > 2:
+        return f"'{name}' looks like numbers with separators or units ({', '.join(repr(q[0]) for q in m[:2])}) but is read as text, in alphabetical order; write plain numbers such as 1234.5"
+    return None
+
+
 def column(v, name):
     """(float values, note or None, text values behind the codes or None) of one pandas column."""
     import pandas as pd
@@ -55,9 +68,10 @@ def column(v, name):
         elif w.dropna().str.fullmatch(r"[+-]?\d+(\.0*)?").all(): r = _ranks(pd.Series([None if q is pd.NA else int(q.split(".")[0]) for q in w], dtype=object))
         if r is not None: return r, "; ".join(q for q in (note, f"'{name}' holds whole numbers too long to store exactly; their rank order is used instead") if q), None
         return num.to_numpy(float, na_value=np.nan), note, None
+    say = _looks_like_numbers(s[real & ~ok], int(real.sum()), name)
     if ok.any():                                                             # 1 and 1.0 from two files are one value
         s = pd.Series([q if n != n else _one(q, n) for q, n in zip(s, num.to_numpy(float, na_value=np.nan))], index=s.index, dtype="string")
-    q = pd.Categorical(s); return np.where(q.codes < 0, np.nan, q.codes), None, [str(c) for c in q.categories]
+    q = pd.Categorical(s); return np.where(q.codes < 0, np.nan, q.codes), say, [str(c) for c in q.categories]
 
 
 def numbers(df):
@@ -117,6 +131,7 @@ def times(v):
     if num.notna().all(): return num.to_numpy()
     first = None
     if s.map(lambda q: isinstance(q, str)).all():
+        if s.str.fullmatch(r"\s*\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*").all(): raise ValueError("the time column holds times of day without a date, so its order in time is unknown; add the date")
         short = s[s.str.fullmatch(r"\s*\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2}(\s.*)?")]
         if len(short): raise ValueError(f"dates such as '{short.iloc[0]}' have a year of two digits; write them as year-month-day with four digits for the year")
         p = s.str.extract(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-]\d{2,4}\b")
