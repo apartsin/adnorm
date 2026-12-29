@@ -23,11 +23,11 @@ No step looks at the score of any detector, so the result does not favor a metho
 ## Install
 
 ```
-pip install git+https://github.com/apartsin/adnorm
+pip install adnorm
 ```
 
 Needs Python 3.10 or later, numpy, scipy, scikit-learn and pandas. For `.parquet`, `.xlsx` and MATLAB 7.3 files, add the packages that read
-them: `pip install "adnorm[files] @ git+https://github.com/apartsin/adnorm"`.
+them: `pip install "adnorm[files]"`.
 
 ## Use
 
@@ -61,7 +61,7 @@ This writes into the output folder:
 | `removed/NAME.csv` | every removed row: its place in the file, the reason, and the row it equals |
 | `summary.csv`, `report.json` | the same facts for a spreadsheet and for a program |
 
-![Report of one dataset](examples/report.png)
+![Report of one dataset](https://raw.githubusercontent.com/apartsin/adnorm/main/examples/report.png)
 
 The pages need no internet and hold no scripts. `adnorm` also names datasets that hold the same rows under two names, and datasets whose columns hold the same values, which
 are probably two versions of one source. For a `.csv` it prints what the label says (`status = fraud against paid (80%), open
@@ -102,7 +102,7 @@ On the command line: `--group customer_id` or `--time date`. The named column is
 
 Run with the default options on 35 classical tables of the ADBench collection, `adnorm` finds 8 usable, 9 too trivial and 18
 too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule catches every anomaly. It also reports that
-`satellite` and `satimage-2` hold the same data. The full output is in `examples/`.
+`satellite` and `satimage-2` hold the same data. The full output is in [examples](https://github.com/apartsin/adnorm/tree/main/examples).
 
 ## What it does, in order
 
@@ -180,6 +180,7 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.5.1** First version on PyPI; the code is that of 0.5.0.
 * **0.5.0** HTML reports; a list of every removed row and the source position of every kept one; more file formats, separate training and test
   files, several label values; export to `.csv` and `.parquet`; split by subject or time; audit only. With the default options the cleaned
   tasks and verdicts are those of 0.4.0, checked on 830 datasets.

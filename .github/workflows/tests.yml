@@ -6,7 +6,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.14"]
+        python: ["3.10", "3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -14,3 +14,16 @@ jobs:
         with: {python-version: "${{ matrix.python }}"}
       - run: pip install ".[test]"
       - run: pytest -q --cov --cov-report=term-missing --cov-fail-under=90
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - name: The built package must pass the tests
+        run: |
+          pip install "$(ls dist/*.whl)[test]"
+          mkdir /tmp/t && cp -r tests /tmp/t && cd /tmp/t && pytest -q

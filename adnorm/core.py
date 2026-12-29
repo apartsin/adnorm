@@ -10,7 +10,7 @@ import numpy as np
 from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 # why a row is not in the task: reason -> (label of the row, meaning)
 REASONS = {
