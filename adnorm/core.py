@@ -8,20 +8,40 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
-from .rules import EasyRule, cap_copies, first_rows, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, useless_columns
+from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
+# why a row is not in the task: reason -> (label of the row, meaning)
+REASONS = {
+    "copied_normal": (0, "copy of another normal row"),
+    "normal_over_limit": (0, "left out at random because of max_normals"),
+    "label_conflict": (1, "anomaly identical to a normal row"),
+    "repeated_anomaly": (1, "copy of another anomaly"),
+    "subject_in_training": (1, "anomaly of a subject whose normal rows are in training or validation"),
+    "before_test_period": (1, "anomaly from before the test period"),
+    "easy_anomaly": (1, "caught by a simple rarity rule"),
+    "easy_normal": (0, "flagged by the same rarity rule (easy='drop-both')"),
+    "over_rate_cap": (1, "left out at random because of max_rate"),
+    "other_label": (-1, "its label is neither named normal nor named anomaly"),
+}
 
 
 @dataclass
 class Task:
-    """Train and validation hold normals only; the test part holds normals (0) and anomalies (1)."""
+    """Train and validation hold normals only; the test part holds normals (0) and anomalies (1). rows_*: where each row stood in the
+    input, counted from 0. removed_*: every row that is not in the task, its reason, and the row it equals (-1: none)."""
     X_train: np.ndarray
     X_val: np.ndarray
     X_test: np.ndarray
     y_test: np.ndarray
     report: dict = field(default_factory=dict)
+    rows_train: np.ndarray | None = None
+    rows_val: np.ndarray | None = None
+    rows_test: np.ndarray | None = None
+    removed_rows: np.ndarray | None = None
+    removed_reason: np.ndarray | None = None
+    removed_same_as: np.ndarray | None = None
 
     @property
     def verdict(self): return self.report["verdict"]
@@ -41,11 +61,40 @@ class Task:
         return h.hexdigest()
 
     def save(self, path):
-        np.savez_compressed(path, X_train=self.X_train, X_val=self.X_val, X_test=self.X_test, y_test=self.y_test, report=json.dumps(self.report))
+        np.savez_compressed(path, X_train=self.X_train, X_val=self.X_val, X_test=self.X_test, y_test=self.y_test, report=json.dumps(self.report),
+                            **{k: getattr(self, k) for k in ROWS if getattr(self, k) is not None})
 
     @classmethod
     def load(cls, path):
-        with np.load(path, allow_pickle=False) as z: return cls(z["X_train"], z["X_val"], z["X_test"], z["y_test"], json.loads(str(z["report"])))
+        with np.load(path, allow_pickle=False) as z: return cls(z["X_train"], z["X_val"], z["X_test"], z["y_test"], json.loads(str(z["report"])), **{k: z[k] for k in ROWS if k in z.files})
+
+    def to_frame(self):
+        """One table with all kept rows: the features, `part` (train, validation, test), `label` (0, 1) and `source_row`."""
+        import pandas as pd
+        P = [self.X_train, self.X_val, self.X_test]; f = pd.DataFrame(np.vstack(P), columns=self.report.get("features") or [f"column {j}" for j in range(P[0].shape[1])])
+        add = {"part": np.repeat(["train", "validation", "test"], [len(p) for p in P]), "label": np.r_[np.zeros(len(P[0]) + len(P[1]), int), self.y_test]}
+        if self.rows_train is not None: add["source_row"] = np.r_[self.rows_train, self.rows_val, self.rows_test]
+        for k, v in add.items(): f[k if k not in f else f"adnorm_{k}"] = v
+        return f
+
+    def removed_frame(self):
+        """Every row that is not in the task: its place in the input, its label, the reason, and the row it equals."""
+        import pandas as pd
+        if self.removed_rows is None: raise ValueError("this task was saved by a version before 0.5.0, which did not list the removed rows")
+        same = pd.array(self.removed_same_as, dtype="Int64"); same[self.removed_same_as < 0] = pd.NA
+        return pd.DataFrame({"source_row": self.removed_rows, "label": [{0: "normal", 1: "anomaly"}.get(REASONS[r][0], "") for r in self.removed_reason], "reason": self.removed_reason,
+                             "meaning": [REASONS[r][1] for r in self.removed_reason], "same_as_row": same}).sort_values("source_row", ignore_index=True)
+
+    def export(self, path):
+        """Write the task by the ending of the name: .npz (for Task.load), .csv, .csv.gz or .parquet (one table, see to_frame)."""
+        p = str(path).lower()
+        if p.endswith(".npz"): self.save(path)
+        elif p.endswith((".csv", ".csv.gz")): self.to_frame().to_csv(path, index=False)
+        elif p.endswith(".parquet"): self.to_frame().to_parquet(path, index=False)
+        else: raise ValueError("export to .npz, .csv, .csv.gz or .parquet")
+
+
+ROWS = ("rows_train", "rows_val", "rows_test", "removed_rows", "removed_reason", "removed_same_as")
 
 
 def verify(task, max_rate=0.5, match="exact"):
@@ -67,10 +116,24 @@ PRESETS = {
 }
 
 
-def normalize(X, y, preset="default", columns=None, **options):
+def _key(v, columns, X, what):
+    """groups= or time=: one value per row, or the name of a column. Returns (values, position of the column or None)."""
+    if isinstance(v, str):
+        if columns is None or v not in columns: raise ValueError(f"{what}: no column '{v}'")
+        j = list(columns).index(v); return np.asarray(X)[:, j], j
+    v = np.asarray(v).ravel()
+    if len(v) != len(X): raise ValueError(f"{what} needs one value per row")
+    return v, None
+
+
+def normalize(X, y, preset="default", columns=None, groups=None, time=None, **options):
     """Clean, split and judge one dataset. Returns a Task; `task.verdict` says whether to use it, `task.report` why.
 
     X: numeric table. y: 0 = normal, 1 = anomaly. columns: names of the columns, used only for warnings and for id_columns.
+    groups           split by subject: one value per row (a customer, a patient), or the name of a column. All rows of a subject land in one
+                     part; anomalies of a subject that is in training or validation are left out. A column named here is not a feature
+    time             split by time: one value per row (numbers or dates), or the name of a column. The earliest normals train, the latest test;
+                     anomalies from before the test period are left out. A column named here is not a feature
     match            'exact' (default) or 'adreal' (float32, six decimals): when two rows count as identical
     missing          'median' (default), 'zero' or 'error': NaN and infinity
     drop_columns     True: drop constant columns and exact copies of a column
@@ -100,6 +163,19 @@ def normalize(X, y, preset="default", columns=None, **options):
                      conflicts_in=("source", "sample"), id_columns=("warn", "drop"), leaks=("warn", "drop", "ignore")).items():
         if o[k] not in v: raise ValueError(f"{k} must be one of {v}")
     if columns is None and hasattr(X, "columns"): columns = list(X.columns)
+    if groups is not None and time is not None: raise ValueError("split by groups or by time, not both")
+    kind = "group" if groups is not None else "time" if time is not None else "random"; key = own = None
+    if kind != "random":
+        if o["normal_copies"] != "collapse": raise ValueError("a split by groups or time needs normal_copies='collapse'")
+        key, own = _key(groups if kind == "group" else time, columns, X, "groups" if kind == "group" else "time")
+        import pandas as pd
+        if pd.isna(key).any(): raise ValueError(f"missing values in {'groups' if kind == 'group' else 'time'}")
+        if kind == "group": key = pd.factorize(key)[0]
+        elif key.dtype.kind not in "iufM": key = pd.to_datetime(pd.Series(key)).to_numpy()
+        if own is not None:                                                  # the column only names the subject or the time
+            X = X.copy()
+            if hasattr(X, "columns"): X[X.columns[own]] = 0.0
+            else: X[:, own] = 0
     X = np.asarray(X, float); y = np.asarray(y).ravel()
     if X.ndim != 2 or len(X) != len(y): raise ValueError("X must be a table with one label per row")
     if columns is not None and len(columns) != X.shape[1]: raise ValueError("columns must name every column of X")
@@ -125,10 +201,10 @@ def normalize(X, y, preset="default", columns=None, **options):
     leaky = sorted({*leaky, *named}) if o["leaks"] == "drop" else []; dropped_leaks = leaky
     for j, a, b in ent:
         if j not in named: warn.append(f"rows with the same value of {cname(j)} carry one label ({a:.0%}, by chance {b:.0%}): the value names the subject behind the row{gone}")
-    for i, j, kind, a in pairs: warn.append(f"the {kind} of {cname(i)} and {cname(j)} gives the label away (AUC {a:.3f}): the label may be computed from them" + (f" ({cname(i if i in leaky else j)} removed)" if gone else ""))
-    const, cop = useless_columns(X) if o["drop_columns"] else ([], [])
+    for i, j, op, a in pairs: warn.append(f"the {op} of {cname(i)} and {cname(j)} gives the label away (AUC {a:.3f}): the label may be computed from them" + (f" ({cname(i if i in leaky else j)} removed)" if gone else ""))
+    const, cop = useless_columns(X) if o["drop_columns"] else ([], []); const = [j for j in const if j != own]
     rem["constant_columns"], rem["copied_columns"] = const, cop
-    out = sorted({*const, *cop, *dropped, *dropped_leaks}); rem["id_columns"], rem["leak_columns"] = dropped, dropped_leaks
+    out = sorted({*const, *cop, *dropped, *dropped_leaks, *([own] if own is not None else [])}); rem["split_column"] = [own] if own is not None else []; rem["id_columns"], rem["leak_columns"] = dropped, dropped_leaks
     if len(out) == X.shape[1]: raise ValueError("no column is left" if dropped or dropped_leaks else "every column is constant")
     if out: X = np.delete(X, out, axis=1)
 
@@ -136,33 +212,46 @@ def normalize(X, y, preset="default", columns=None, **options):
     pn, pa = np.flatnonzero(y == 0), np.flatnonzero(y == 1); ids = row_ids(X, match=o["match"])[0]; idn, ida = ids[pn], ids[pa]   # positions first: only kept rows are copied
     src["copied_normal_rows"] = int(len(idn) - len(np.unique(idn))); src["largest_normal_row_share"] = round(largest_share(idn), 4)
     k = {"collapse": lambda: first_rows(idn), "cap": lambda: cap_copies(idn, o["max_row_share"]), "keep": lambda: np.arange(len(idn))}[o["normal_copies"]]()
+    if kind == "time": q = np.argsort(key[pn], kind="stable"); k = np.sort(q[first_rows(idn[q])])                        # keep the earliest copy
+    gone_, rep = [], np.full(int(ids.max()) + 1, -1)
+
+    def out_(reason, rows, same=None): gone_.append((np.asarray(rows, int), reason, np.full(len(rows), -1) if same is None else same))
+    rep[idn[k][::-1]] = pn[k][::-1]; c = np.setdiff1d(np.arange(len(idn)), k); out_("copied_normal", pn[c], rep[idn[c]])
     rem["copied_normals"] = len(idn) - len(k); alln = np.unique(idn); r = np.random.default_rng(o["seed"])
-    if o["max_normals"] and len(k) > o["max_normals"]: k = k[r.choice(len(k), o["max_normals"], replace=False)]
+    rem["normals_over_limit"] = max(0, len(k) - o["max_normals"]) if o["max_normals"] else 0
+    if o["max_normals"] and len(k) > o["max_normals"]: a_ = k; k = k[r.choice(len(k), o["max_normals"], replace=False)]; out_("normal_over_limit", pn[np.setdiff1d(a_, k)])
     pn, idn = pn[k], idn[k]
-    ok = ~np.isin(ida, alln if o["conflicts_in"] == "source" else idn); rem["label_conflicts"] = int((~ok).sum()); pa, ida = pa[ok], ida[ok]
-    k = first_rows(ida) if len(ida) else np.arange(0); rem["repeated_anomalies"] = len(ida) - len(k); Xn, Xa = X[pn], X[pa[k]]; del X
+    ok = ~np.isin(ida, alln if o["conflicts_in"] == "source" else idn); rem["label_conflicts"] = int((~ok).sum()); out_("label_conflict", pa[~ok], rep[ida[~ok]]); pa, ida = pa[ok], ida[ok]
+    k = first_rows(ida) if len(ida) else np.arange(0)
+    if kind == "time" and len(ida): q = np.argsort(key[pa], kind="stable")[::-1]; k = np.sort(q[first_rows(ida[q])])      # keep the latest copy
+    rep[ida[k]] = pa[k]; c = np.setdiff1d(np.arange(len(ida)), k); out_("repeated_anomaly", pa[c], rep[ida[c]])
+    rem["repeated_anomalies"] = len(ida) - len(k); ra = pa[k]; Xn = X[pn]
     if len(np.unique(idn)) < 10: raise ValueError("fewer than 10 distinct normal rows")
 
     # 5. split
-    p = grouped_split(Xn, idn, seed=o["seed"]); Xtr, Xval, Xtn = (Xn[i] for i in p); idp = [idn[i] for i in p]
+    if kind == "random": p = grouped_split(Xn, idn, seed=o["seed"])
+    else:
+        p, m = group_split(key[pn], key[ra], o["seed"]) if kind == "group" else time_split(key[pn], key[ra]); why = "subject_in_training" if kind == "group" else "before_test_period"
+        rem[why] = int((~m).sum()); out_(why, ra[~m]); ra = ra[m]
+    Xa = X[ra]; del X; rtr, rval, rtn = (pn[i] for i in p); Xtr, Xval, Xtn = (Xn[i] for i in p); idp = [idn[i] for i in p]
     if len(Xtr) < 2 or len(Xval) + len(Xtn) < 2: raise ValueError("too few distinct normals to split")
 
     # 6. triviality
-    tri = {"marker_share": round(marker_share(Xn, Xa), 4)}
+    tri = {"marker_share": round(marker_share(Xn, Xa), 4)}; prof = None
     if len(Xa):
-        rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"]); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4)
+        rule = EasyRule(Xtr, np.vstack([Xval, Xtn]), o["easy_fpr"]); s = rule.score(Xa); m = rule.flag(s); tri["easy_share"] = round(float(m.mean()), 4); prof = _rarity(rule, s)
         lo, hi = (float(rule.flag(s, o["easy_fpr"] * f).mean()) for f in (0.5, 2)); tri["easy_share_at_half_and_double_cutoff"] = [round(lo, 4), round(hi, 4)]
         if rule.blind: warn.append("the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured")
         if hi - lo > 0.5: warn.append(f"the easy share depends on the cutoff: {lo:.0%} at half, {hi:.0%} at double")
         if m.mean() >= o["max_easy"]: trivial.append(f"{m.mean():.0%} of the anomalies are caught by a simple rarity rule")
-        if o["easy"] != "keep": rem["easy_anomalies"] = int(m.sum()); Xa = Xa[~m]
+        if o["easy"] != "keep": rem["easy_anomalies"] = int(m.sum()); out_("easy_anomaly", ra[m]); Xa, ra = Xa[~m], ra[~m]
         if o["easy"] == "drop-both":
-            mh = rule.flag(rule.held); rem["easy_normals"] = int(mh.sum()); nv = len(Xval)
+            mh = rule.flag(rule.held); rem["easy_normals"] = int(mh.sum()); nv = len(Xval); out_("easy_normal", np.r_[rval, rtn][mh]); rval, rtn = rval[~mh[:nv]], rtn[~mh[nv:]]
             Xval, Xtn, idp[1], idp[2] = Xval[~mh[:nv]], Xtn[~mh[nv:]], idp[1][~mh[:nv]], idp[2][~mh[nv:]]
 
     # 7. anomaly rate
     cap = int(len(Xtn) * o["max_rate"] / (1 - o["max_rate"])); rem["by_rate_cap"] = max(0, len(Xa) - cap)
-    if len(Xa) > cap: Xa = Xa[np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False)]
+    if len(Xa) > cap: c = np.random.default_rng(o["cap_seed"]).choice(len(Xa), cap, replace=False); out_("over_rate_cap", np.delete(ra, c)); Xa, ra = Xa[c], ra[c]
     auc, j = one_feature_auc(np.vstack([Xval, Xtn]), Xa); keep = [c for c in range(src["features"]) if c not in set(out)]
     tri["one_feature_auc"] = None if np.isnan(auc) else round(auc, 4); tri["best_feature"] = keep[j] if j >= 0 else None
     if len(Xa) and rule.proj:                                            # the same check on the axes of the PCA rotation
@@ -183,15 +272,36 @@ def normalize(X, y, preset="default", columns=None, **options):
     f32 = row_ids(*(np.asarray(a, np.float32) for a in (np.vstack([Xtr, Xval, Xtn]), Xa)))
     n32 = int(np.isin(f32[1], f32[0]).sum()) if o["match"] == "exact" else 0
     if n32: warn.append(f"{n32} anomalies equal a normal once the data is cast to float32; shift or scale the large columns first")
-    task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)])
+    task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)], {}, rtr, rval, np.r_[rtn, ra],
+                np.concatenate([q[0] for q in gone_]), np.repeat([q[1] for q in gone_], [len(q[0]) for q in gone_]), np.concatenate([q[2] for q in gone_]))
     broken = verify(task, o["max_rate"], o["match"])
+    if len(np.unique(np.r_[rtr, rval, task.rows_test, task.removed_rows])) != src["rows"] or len(rtr) + len(rval) + len(task.rows_test) + len(task.removed_rows) != src["rows"]: broken.append("the list of rows does not add up")
+    if kind == "group" and {*key[rtr]} & {*key[rval]} | ({*key[rtr]} | {*key[rval]}) & {*key[task.rows_test]}: broken.append("a subject occurs in two parts")
+    if kind == "time" and not key[rtr].max() < key[rval].min() <= key[rval].max() < key[task.rows_test].min(): broken.append("the parts overlap in time")
     verdict = "broken" if broken else "too trivial" if trivial else "too small" if small else "usable"
     task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri, "diversity": div,
                    "identifiers": {"columns": ids_, "one_label_per_value": [j for j, _, _ in subj]},
                    "leaks": {"one_label_columns": [j for j, _, _ in ent], "pairs": [list(q) for q in pairs]},
                    "task": {"train": len(Xtr), "validation": len(Xval), "test_normals": len(Xtn), "test_anomalies": len(Xa), "features": Xtr.shape[1]},
+                   "features": [f"column {j}" if columns is None else str(columns[j]) for j in keep], "split": {"by": kind, **({"subjects": int(len(np.unique(key)))} if kind == "group" else {})}, "rarity": prof,
                    "options": {"preset": preset, **o}, "adnorm": __version__, "fingerprint": task.fingerprint()}
     return task
+
+
+def _rarity(rule, s, top=4.0, bins=32):
+    """How rare the rows are, in units of the cutoff (above 1: easy): histograms of the held-out normals and of the anomalies."""
+    q = [max(float(np.quantile(h, 1 - rule.fpr)), 1e-12) for h in rule.held]; e = np.linspace(0, top, bins + 1)
+    n, a = (np.minimum(np.maximum.reduce([v / c for v, c in zip(x, q)]), top) for x in (rule.held, s))
+    h = lambda v: np.histogram(-v, -e[::-1])[0][::-1].tolist()               # a row exactly at the cutoff is not easy: it belongs to the bin below
+    return {"edges": [round(float(v), 4) for v in e], "normals": h(n), "anomalies": h(a), "measured": not rule.blind}
+
+
+def audit(X, y, is_train=None, **options):
+    """What would normalize() do? Returns its report and changes nothing. With `is_train` (True for the training rows of a benchmark's own
+    split) the report also says under "own_split" what is wrong with that split. Takes every option of normalize()."""
+    R = normalize(X, y, **options).report
+    if is_train is not None: m = np.asarray(is_train, bool).ravel(); X, y = np.asarray(X, float), np.asarray(y).ravel(); R["own_split"] = check_split(X[m], X[~m], y[~m], y[m])
+    return R
 
 
 def check_split(X_train, X_test, y_test, y_train=None):

@@ -26,7 +26,8 @@ No step looks at the score of any detector, so the result does not favor a metho
 pip install git+https://github.com/apartsin/adnorm
 ```
 
-Needs Python 3.10 or later, numpy, scikit-learn and pandas.
+Needs Python 3.10 or later, numpy, scipy, scikit-learn and pandas. For `.parquet`, `.xlsx` and MATLAB 7.3 files, add the packages that read
+them: `pip install "adnorm[files] @ git+https://github.com/apartsin/adnorm"`.
 
 ## Use
 
@@ -41,7 +42,8 @@ if task.usable:
 ```
 
 `task.X_val` holds further normals for tuning. `task.save("name.npz")` and `Task.load("name.npz")` keep the data with its
-report.
+report. `task.rows_train`, `task.rows_val` and `task.rows_test` say where each row stood in your table, and `task.removed_frame()` lists every
+other row with the reason.
 
 From the command line, for one file or a whole folder:
 
@@ -50,11 +52,51 @@ adnorm data/ --out normalized/
 adnorm claims.csv --label status --anomaly fraud --drop claim_id --out normalized/
 ```
 
-This writes one task per usable dataset, `summary.csv` (one line per dataset) and `report.json` (everything that was removed
-and why). It also names datasets that hold the same rows under two names, and datasets whose columns hold the same values, which
+This writes into the output folder:
+
+| File | Content |
+|---|---|
+| `index.html`, `reports/NAME.html` | the report to read: verdicts, what was removed step by step, the easy anomalies, the most telling columns |
+| `NAME.npz` | one cleaned task per usable dataset; `--format csv` or `--format parquet` writes one table with the columns `part`, `label` and `source_row` |
+| `removed/NAME.csv` | every removed row: its place in the file, the reason, and the row it equals |
+| `summary.csv`, `report.json` | the same facts for a spreadsheet and for a program |
+
+![Report of one dataset](examples/report.png)
+
+The pages need no internet and hold no scripts. `adnorm` also names datasets that hold the same rows under two names, and datasets whose columns hold the same values, which
 are probably two versions of one source. For a `.csv` it prints what the label says (`status = fraud against paid (80%), open
 (20%)`), so that you can judge whether the label names a real anomaly. Add `--drop-ids` to remove identifier columns
 and `--drop-leaks` to remove columns that give the label away.
+
+## Files it reads
+
+| Ending | Layout |
+|---|---|
+| `.csv`, `.tsv` (also `.gz`, `.bz2`, `.xz`, `.zip`), `.parquet`, `.xlsx`, `.arff` | one row per record; `--label` names the label column. Text becomes integer codes, dates become seconds, except that dates in text files count as text |
+| `.npz`, `.mat` | arrays `X` and `y` (0 = normal, 1 = anomaly) |
+| `.npz`, `.mat` with a split | `train`, `test`, `train_labels`, `test_labels` |
+
+* **Which labels count.** Repeat `--anomaly` for several values. `--normal paid` alone makes every other value an anomaly. With both, rows with
+  any other label are left out.
+* **Separate files.** `adnorm train.csv --test test.csv` joins the two and makes a clean split.
+* **Audit only.** `adnorm train.csv --test test.csv --audit --out check/` writes the reports but no cleaned dataset, and says what is wrong
+  with the split you have: rows in both parts, repeated anomalies, anomalies equal to a normal. In Python: `audit(X, y, is_train)`.
+
+## Split by subject or by time
+
+The default split is random. When several rows belong to one customer, patient or machine, or when the order in time matters:
+
+```python
+normalize(X, y, groups=customer)       # one value per row, or the name of a column
+normalize(X, y, time=when)             # numbers or dates
+```
+
+On the command line: `--group customer_id` or `--time date`. The named column is not used as a feature.
+
+* **By subject:** all rows of a subject land in one part. The test part takes the subjects that have anomalies first, so its normals and
+  anomalies come from the same kind of subjects. If they do not all fit, the anomalies of the other subjects are left out.
+* **By time:** the earliest 60% of the normals train, the next 20% validate, the latest test. Anomalies from before the test period are
+  left out.
 
 ## Example: 35 ADBench tables
 
@@ -69,7 +111,7 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 2. **Copies of normal rows** are collapsed to one row (`normal_copies="cap"` or `"keep"` to change).
 3. **Label conflicts:** every anomaly identical to any normal row of the source is removed.
 4. **Repeated anomalies** are counted once.
-5. **Split:** at most 6,000 normals, 60/20/20 into train, validation and test. No row occurs in two parts. All anomalies go to
+5. **Split:** at most 6,000 normals, 60/20/20 into train, validation and test, at random unless you name subjects or a time. No row occurs in two parts. All anomalies go to
    the test part.
 6. **Easy anomalies** are removed: those that a simple threshold catches on one column, or on one axis after a PCA rotation.
    The rule measures how far a value lies in the tail, or in an empty gap, of the training normals, and takes the rarest
@@ -92,8 +134,8 @@ These checks never change the verdict, and by default they change no data. They 
   numbers. An id tells a method nothing about a new record, and it hides copies: two equal rows with different ids look
   different. `id_columns="drop"` removes them before rows are compared. Pass the names with `columns=[...]` or give a data frame.
 * **Repeated subjects.** An identifier whose rows mostly share one label, such as all visits of one patient. Records of one
-  subject can then land in training and test, and a method can score well by recognizing the subject. `adnorm` does not split
-  by subject; do that yourself before you use such a dataset.
+  subject can then land in training and test, and a method can score well by recognizing the subject. Split by that column with
+  `groups=` or `--group`.
 * **Columns that give the label away.** Two checks, on columns of any name. *One label per value*: at least 98% of the rows that share
   a value also share the label, far above chance, so the value names a subject (a respondent's total answering time, a site's
   latitude). *Two columns compute the label*: their difference or ratio separates the classes almost perfectly (ROC-AUC of at
@@ -114,7 +156,9 @@ These checks never change the verdict, and by default they change no data. They 
   dropped or other rows were sampled. Check each reported pair by hand.
 * `id_columns(X, names)`, `leak_columns(X, y)`, `anomaly_diversity(X_normal, X_anomaly)` and `label_values("claims.csv", "status", "fraud")` run the
   checks above on their own.
-* `one_feature_auc(X_normal, X_anomaly)` measures how much one column gives away.
+* `one_feature_auc(X_normal, X_anomaly)` measures how much the best single column gives away; `feature_aucs` gives the value of every column.
+* `read_table(path, ...)` reads a file, `normalize_table(table)` cleans it, `html_report(task, name)` returns its page, and
+  `task.export("name.parquet")` or `task.to_frame()` gives one table.
 
 ## Read this before you use the verdicts
 
@@ -123,9 +167,9 @@ These checks never change the verdict, and by default they change no data. They 
 * The one-column and one-axis check uses labels, and only to reject whole datasets.
 * Rows are compared exactly. If your data was rounded or rescaled between copies, near-copies stay.
 * `adnorm` does not scale features. Fit any scaler on `X_train`.
-* Text columns in a `.csv` become integer codes. Encode them yourself if the order matters to your method.
-* Tables only. Turn time series into feature rows first, and split them by time yourself: rows from overlapping windows are
-  not identical, so step 5 does not separate them.
+* Text columns become integer codes. Encode them yourself if the order matters to your method.
+* Tables only. Turn time series into feature rows first, and use `time=`: rows from overlapping windows are not identical, so a random
+  split does not separate them. Windows that cross the border between two parts still overlap; leave a gap there yourself.
 
 ## The ADReal preset
 
@@ -136,6 +180,9 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.5.0** HTML reports; a list of every removed row and the source position of every kept one; more file formats, separate training and test
+  files, several label values; export to `.csv` and `.parquet`; split by subject or time; audit only. With the default options the cleaned
+  tasks and verdicts are those of 0.4.0, checked on 830 datasets.
 * **0.4.0** Finds columns that give the label away, by one label per value or by a pair of columns; `leaks="drop"` and `--drop-leaks`
   remove them. With the default options the cleaned tasks and verdicts are those of 0.3.0.
 * **0.3.0** Warnings for identifier columns and repeated subjects, `id_columns="drop"`, anomaly diversity, label values, and
@@ -152,6 +199,7 @@ pip install ".[test]"
 pytest
 ```
 
-The tests plant each problem in synthetic data and require the exact planted count back.
+The tests plant each problem in synthetic data and require the exact planted count and rows back, read the same table from every file format,
+compare the HTML pages with the report, and run 40 randomly generated tables through random options, where every guarantee must hold.
 
 MIT license.

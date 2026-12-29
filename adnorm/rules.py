@@ -79,6 +79,33 @@ def grouped_split(Xn, ids, seed=0, shares=(0.6, 0.2, 0.2)):
     return [np.flatnonzero(a == k) for k in range(3)]
 
 
+def group_split(gn, ga, seed=0, shares=(0.6, 0.2, 0.2)):
+    """Split by subject: all rows of one group land in one part. gn, ga: group of each normal and each anomaly. The test part takes
+    the groups that hold anomalies first, so its normals and anomalies come from the same kind of subjects; the other parts are
+    filled at random. Returns (positions of the normals in train / validation / test, mask of the anomalies whose group is in test)."""
+    u, inv = np.unique(np.r_[gn, ga], return_inverse=True); inv = inv.ravel(); n, a = np.bincount(inv[:len(gn)], minlength=len(u)), np.bincount(inv[len(gn):], minlength=len(u))
+    order = np.random.default_rng(seed).permutation(len(u)); part = np.where(n == 0, 2, 0); tot = len(gn)
+
+    def fill(cand, k, share):
+        got = 0
+        for g in cand:
+            if got + n[g] <= 1.25 * share * tot: part[g] = k; got += n[g]
+            if got >= share * tot: return
+        if not got and len(cand): part[cand[np.argmin(n[cand])]] = k           # every group is large: take the smallest
+    c = order[n[order] > 0]; fill(np.r_[c[a[c] > 0], c[a[c] == 0]], 2, shares[2]); fill(c[part[c] == 0], 1, shares[1])
+    p = part[inv[:len(gn)]]
+    return [np.flatnonzero(p == k) for k in range(3)], part[inv[len(gn):]] == 2
+
+
+def time_split(tn, ta, shares=(0.6, 0.2, 0.2)):
+    """Split by time: the earliest normals train, the next validate, the latest test. Rows with the same time stay together.
+    Returns (positions of the normals in train / validation / test, mask of the anomalies that fall into the test period)."""
+    s = np.sort(tn); n = len(s); a, b = s[min(int(round(shares[0] * n)), n - 1)], s[min(int(round((shares[0] + shares[1]) * n)), n - 1)]
+    p = [np.flatnonzero(tn < a), np.flatnonzero((tn >= a) & (tn < b)), np.flatnonzero(tn >= b)]
+    if min(map(len, p)) == 0: raise ValueError("too few distinct times to split by time")
+    return p, ta >= b
+
+
 # ------------------------------------------------------------------ triviality
 def severity(Xtr, X, bins=30):
     """Largest per-feature rarity of each row relative to the training normals: tail position and near-empty histogram bin."""
@@ -121,7 +148,21 @@ def one_feature_auc(Xn, Xa, seed=0, bins=20):
     """How well does ONE feature, used with labels, separate anomalies from normals? Per feature, the anomaly share of each
     value (or quantile bin) is learned on half the rows; the best feature on that half is scored on the other half, both
     ways, and the two ROC-AUCs are averaged. 0.5 = not at all, 1 = completely. Finds gaps and codes, not only thresholds."""
-    if min(len(Xn), len(Xa)) < 10: return float("nan"), -1
+    res = _feature_aucs(Xn, Xa, seed, bins)
+    if res is None: return float("nan"), -1
+    if not res[0]: return 0.5, -1
+    best = [max(q) for q in res]
+    return float(np.mean([q[2] for q in best])), int(best[0][1])
+
+
+def feature_aucs(Xn, Xa, seed=0, bins=20):
+    """The same measure for every column: {column: ROC-AUC}. Empty with fewer than 10 rows of a class."""
+    res = _feature_aucs(Xn, Xa, seed, bins)
+    return {int(p[1]): float((p[2] + q[2]) / 2) for p, q in zip(*res)} if res else {}
+
+
+def _feature_aucs(Xn, Xa, seed, bins):
+    if min(len(Xn), len(Xa)) < 10: return None
     X = np.vstack([Xn, Xa]); y = np.r_[np.zeros(len(Xn), int), np.ones(len(Xa), int)]; r = np.random.default_rng(seed); half = np.zeros(len(y), bool)
     for c in (0, 1): i = r.permutation(np.flatnonzero(y == c)); half[i[:len(i) // 2]] = True
 
@@ -139,9 +180,7 @@ def one_feature_auc(Xn, Xa, seed=0, bins=20):
         for t, h in enumerate((half, ~half)):
             n1, n0 = np.bincount(b[h & (y == 1)], minlength=k), np.bincount(b[h & (y == 0)], minlength=k)
             rate = (n1 / max(n1.sum(), 1) + 1e-3) / (n0 / max(n0.sum(), 1) + 1e-3); res[t].append((auc(b[h], k, y[h], rate), j, auc(b[~h], k, y[~h], rate)))
-    if not res[0]: return 0.5, -1
-    best = [max(q) for q in res]
-    return float(np.mean([q[2] for q in best])), int(best[0][1])
+    return res
 
 
 def marker_share(Xn, Xa, max_levels=50):
