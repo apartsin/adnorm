@@ -121,11 +121,31 @@ On the command line: `--group customer_id` or `--time date`. The named column is
   left out. Dates in text are read as year-month-day, or with the day or month first when the data settle which; otherwise the file is refused. A year needs four digits.
 * Spaces around a subject's name do not count, and `7`, `7.0` and `007` are one subject.
 
-## Example: 35 ADBench tables
+## Example: the 47 ADBench tables
 
-Run with the default options on 35 classical tables of the ADBench collection, `adnorm` finds 8 usable, 9 too trivial and 18
-too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule catches every anomaly. It also reports that
-`satellite` and `satimage-2` hold the same data. The full output is in [examples](https://github.com/apartsin/adnorm/tree/main/examples).
+Get the 47 classical tables of [ADBench](https://github.com/Minqi824/ADBench) (about 86 MB) and run the default options on the folder. This takes a few minutes.
+
+```
+git clone --depth 1 --filter=blob:none --sparse https://github.com/Minqi824/ADBench
+git -C ADBench sparse-checkout set adbench/datasets/Classical
+adnorm ADBench/adbench/datasets/Classical --out normalized/
+```
+
+`adnorm` finds 13 usable, 11 too trivial and 23 too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule catches every anomaly. It also
+reports that `satellite` and `satimage-2` hold the same data. The full output is in [examples](https://github.com/apartsin/adnorm/tree/main/examples).
+
+How many of the tables have many errors, and how many have many easy anomalies?
+
+```python
+import pandas as pd
+
+s = pd.read_csv("normalized/summary.csv")
+errors, easy = s.errors_share >= 0.2, s.triviality_easy_share >= 0.2
+print(len(s), errors.sum(), easy.sum(), (errors | easy).sum())   # 47 7 24 27
+```
+
+These are the ADBench numbers of Table 3 in the ADReal paper, *Anomaly-Detection Rankings Depend on Easy Anomalies*. On 11 of the tables, easy anomalies cannot be measured; a warning
+says so, and they count as not easy here.
 
 ## What it does, in order
 
@@ -150,6 +170,16 @@ too small. On `http`, `musk`, `shuttle` and `satimage-2` a simple rarity rule ca
 
 Every threshold is an option of `normalize()`, and the report records the options, the version and a fingerprint of the
 output. The same input and options give the same task.
+
+## Share of errors
+
+`task.report["errors"]` describes the data as it came, before any cleaning. `share` is the largest of three shares:
+
+* `leak`: test normals with an exact copy in training, after a plain random split.
+* `conflict`: anomalies identical to a normal row.
+* `repeat`: anomalies that repeat another anomaly.
+
+The report page shows them, and `summary.csv` holds them in the columns that start with `errors_`.
 
 ## Warnings
 
@@ -207,6 +237,8 @@ work: rounding merges different rows when a column holds timestamps or large ids
 
 ## Changes
 
+* **0.6.3** The report gives the share of errors in the data as it came. The fingerprint no longer depends on the NumPy version: with NumPy 1 on Windows, the same
+  task had another fingerprint. The example now covers all 47 classical ADBench tables and says how to repeat it. Cleaned tasks and verdicts are those of 0.6.2.
 * **0.6.2** Fixes after a third outside review. Text files with the labels 1 and -1 are refused until you name the anomaly, because scikit-learn uses 1 for the normal
   class; a warning when anomalies outnumber normals. Tables with repeated rows no longer cause false warnings about leaking columns. New warnings and clear
   messages for numbers with separators, units or currency signs, times without a date, files that are not UTF-8 or use `;`. The helper functions accept data frames

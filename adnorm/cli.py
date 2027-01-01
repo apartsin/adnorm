@@ -114,7 +114,7 @@ def main(argv=None):
         if R.get("label"): print(f"              label: {meaning(R['label'])}", flush=True)
         if "own_split" in R: print("              its own split: " + ("; ".join(split_findings(R["own_split"])) or "no problem found"), flush=True)
         rows.append({"dataset": name, "verdict": R["verdict"], "reasons": "; ".join(R["reasons"]), "warnings": "; ".join(R["warnings"]), "label": meaning(R.get("label")),
-                     **{f"{g}_{q}": v for g in ("source", "removed", "triviality", "diversity", "task", "own_split") for q, v in R.get(g, {}).items()}, "fingerprint": R.get("fingerprint", "")})
+                     **{f"{g}_{q}": v for g in ("source", "errors", "removed", "triviality", "diversity", "task", "own_split") for q, v in R.get(g, {}).items()}, "fingerprint": R.get("fingerprint", "")})
     pairs = same_data(tables) if len(tables) > 1 else []
     for x, z, s in pairs: print(f"SAME DATA     {x} and {z} share {s:.0%} of the smaller table's rows")
     known = {q[:2] for q in pairs}; similar = [q for q in same_columns(tables) if q[:2] not in known and q[1::-1] not in known] if len(tables) > 1 else []

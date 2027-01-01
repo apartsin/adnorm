@@ -11,7 +11,7 @@ from .flags import anomaly_diversity, id_columns, leak_columns, subject_columns
 from .rules import EasyRule, cap_copies, first_rows, group_split, grouped_split, largest_share, marker_share, one_feature_auc, row_ids, time_split, useless_columns
 from .values import subjects, times, to_array
 
-__version__ = "0.6.2"
+__version__ = "0.6.3"
 VERDICTS = ("usable", "too trivial", "too small", "broken")
 # why a row is not in the task: reason -> (label of the row, meaning)
 REASONS = {
@@ -57,8 +57,8 @@ class Task:
     def test_anomalies(self): return self.X_test[self.y_test == 1]
 
     def fingerprint(self):
-        h = hashlib.sha256()
-        for a in (self.X_train, self.X_val, self.X_test, self.y_test): h.update(str(a.shape).encode()); h.update(np.ascontiguousarray(a))
+        h = hashlib.sha256()                                                 # labels as int64: with NumPy 1 on Windows an int has 32 bits
+        for a in (self.X_train, self.X_val, self.X_test, np.asarray(self.y_test, np.int64)): h.update(str(a.shape).encode()); h.update(np.ascontiguousarray(a))
         return h.hexdigest()
 
     def save(self, path):
@@ -221,6 +221,7 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
 
     # 2. label conflicts, 3. repeated anomalies, 4. copies of normals and size
     pn, pa = np.flatnonzero(y == 0), np.flatnonzero(y == 1); ids = row_ids(X, match=o["match"])[0]; idn, ida = ids[pn], ids[pa]   # positions first: only kept rows are copied
+    err = error_shares(idn, ida, o["max_normals"], o["seed"])
     src["copied_normal_rows"] = int(len(idn) - len(np.unique(idn))); src["largest_normal_row_share"] = round(largest_share(idn), 4)
     k = {"collapse": lambda: first_rows(idn), "cap": lambda: cap_copies(idn, o["max_row_share"]), "keep": lambda: np.arange(len(idn))}[o["normal_copies"]]()
     if kind == "time": q = np.argsort(key[pn], kind="stable"); k = np.sort(q[first_rows(idn[q])])                        # keep the earliest copy
@@ -285,20 +286,29 @@ def normalize(X, y, preset="default", columns=None, groups=None, time=None, **op
         with np.errstate(over="ignore"): a, b, c, d = row_ids(*(np.asarray(q, np.float32) for q in (Xtr, Xval, Xtn, Xa)))
         n32, m32 = int(np.isin(d, np.r_[a, b, c]).sum()), int(np.isin(b, a).sum() + np.isin(c, np.r_[a, b]).sum()) if o["normal_copies"] == "collapse" else 0
         if n32 or m32: warn.append(f"stored as float32, {n32} anomalies would equal a normal row and {m32} validation or test normals a row of an earlier part; shift or scale the long numbers first")
-    task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), int), np.ones(len(Xa), int)], {}, rtr, rval, np.r_[rtn, ra],
+    task = Task(Xtr, Xval, np.vstack([Xtn, Xa]), np.r_[np.zeros(len(Xtn), np.int64), np.ones(len(Xa), np.int64)], {}, rtr, rval, np.r_[rtn, ra],
                 np.concatenate([q[0] for q in gone_]), np.repeat([q[1] for q in gone_], [len(q[0]) for q in gone_]), np.concatenate([q[2] for q in gone_]))
     broken = verify(task, o["max_rate"], o["match"])
     if len(np.unique(np.r_[rtr, rval, task.rows_test, task.removed_rows])) != src["rows"] or len(rtr) + len(rval) + len(task.rows_test) + len(task.removed_rows) != src["rows"]: broken.append("the list of rows does not add up")
     if kind == "group" and {*key[rtr]} & {*key[rval]} | ({*key[rtr]} | {*key[rval]}) & {*key[task.rows_test]}: broken.append("a subject occurs in two parts")
     if kind == "time" and not key[rtr].max() < key[rval].min() <= key[rval].max() < key[task.rows_test].min(): broken.append("the parts overlap in time")
     verdict = "broken" if broken else "too trivial" if trivial else "too small" if small else "usable"
-    task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "removed": rem, "triviality": tri, "diversity": div,
+    task.report = {"verdict": verdict, "reasons": broken + trivial + small, "warnings": warn, "source": src, "errors": err, "removed": rem, "triviality": tri, "diversity": div,
                    "identifiers": {"columns": ids_, "one_label_per_value": [j for j, _, _ in subj]},
                    "leaks": {"one_label_columns": [j for j, _, _ in ent], "pairs": [list(q) for q in pairs]},
                    "task": {"train": len(Xtr), "validation": len(Xval), "test_normals": len(Xtn), "test_anomalies": len(Xa), "features": Xtr.shape[1]},
                    "features": [f"column {j}" if columns is None else str(columns[j]) for j in keep], "split": {"by": kind, **({"subjects": int(len(np.unique(key)))} if kind == "group" else {})}, "rarity": prof,
                    "options": {"preset": preset, **o}, "adnorm": __version__, "fingerprint": task.fingerprint()}
     return task
+
+
+def error_shares(normals, anomalies, max_normals=6000, seed=0):
+    """Shares of wrong rows in the data as it came, from the row ids of both classes. `leak`: test normals with an exact copy in training after a
+    plain random 60/20/20 split of at most `max_normals` normals; `conflict`: anomalies identical to a normal row; `repeat`: anomalies that
+    repeat another anomaly; `share`: the largest of the three."""
+    p = normals[np.random.default_rng(seed).permutation(len(normals))[:max_normals or None]]; t, v = int(0.6 * len(p)), int(0.8 * len(p))
+    e = {"leak": np.isin(p[v:], p[:t]).mean(), "conflict": np.isin(anomalies, normals).mean(), "repeat": 1 - len(np.unique(anomalies)) / len(anomalies)}
+    e = {k: float(q) for k, q in e.items()}; return {"share": round(max(e.values()), 4), **{k: round(q, 4) for k, q in e.items()}}
 
 
 def _rarity(rule, s, top=4.0, bins=32):

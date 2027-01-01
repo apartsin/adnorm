@@ -1,24 +1,39 @@
 too trivial   10_cover
               - 98% of the anomalies are caught by a simple rarity rule
-              - column 0 alone separates the remaining anomalies (AUC 0.98)
+              - column 'column 0' alone separates the remaining anomalies (AUC 0.98)
               - 48 test anomalies (needs 100)
+              - rows with the same value of 'column 0' carry one label (100%, by chance 67%): the value names the subject behind the row
               - the anomalies form one tight cluster (spread 0.35 of that of the normals): results speak for one kind of anomaly
 usable        11_donors
+too small     12_fault
+              - 508 held-out normals (needs 800)
 too small     13_fraud
               - 63 test anomalies (needs 100)
 too small     14_glass
               - 82 held-out normals (needs 800)
               - 9 test anomalies (needs 100)
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+too small     15_Hepatitis
+              - 27 held-out normals (needs 800)
+              - 13 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+              - 85% of the anomalies carry a category value that no normal has
 too trivial   16_http
               - 100% of the anomalies are caught by a simple rarity rule
               - 0 test anomalies (needs 100)
+              - rows with the same value of 'column 1' carry one label (100%, by chance 74%): the value names the subject behind the row
               - 95% of the anomalies equal a normal row: these columns cannot tell the classes apart
+too small     17_InternetAds
+              - 640 held-out normals (needs 800)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+              - the easy share depends on the cutoff: 0% at half, 75% at double
+              - 69% of the anomalies carry a category value that no normal has
 too small     18_Ionosphere
               - 90 held-out normals (needs 800)
               - 45 test anomalies (needs 100)
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
 usable        19_landsat
+usable        1_ALOI
 too small     20_letter
               - 600 held-out normals (needs 800)
               - 79 test anomalies (needs 100)
@@ -28,11 +43,60 @@ too small     21_Lymphography
               - 83% of the anomalies carry a category value that no normal has
 usable        22_magic.gamma
 usable        23_mammography
+usable        24_mnist
 too trivial   25_musk
               - 100% of the anomalies are caught by a simple rarity rule
               - 0 test anomalies (needs 100)
+              - rows with the same value of 'column 3' carry one label (98%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 6' carry one label (98%, by chance 67%): the value names the subject behind the row
+              - rows with the same value of 'column 7' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 10' carry one label (100%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 11' carry one label (99%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 13' carry one label (100%, by chance 67%): the value names the subject behind the row
+              - rows with the same value of 'column 14' carry one label (100%, by chance 66%): the value names the subject behind the row
+              - rows with the same value of 'column 18' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 21' carry one label (99%, by chance 62%): the value names the subject behind the row
+              - rows with the same value of 'column 22' carry one label (99%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 23' carry one label (98%, by chance 70%): the value names the subject behind the row
+              - rows with the same value of 'column 24' carry one label (100%, by chance 63%): the value names the subject behind the row
+              - rows with the same value of 'column 25' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 28' carry one label (99%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 29' carry one label (99%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 43' carry one label (100%, by chance 70%): the value names the subject behind the row
+              - rows with the same value of 'column 44' carry one label (100%, by chance 66%): the value names the subject behind the row
+              - rows with the same value of 'column 45' carry one label (100%, by chance 72%): the value names the subject behind the row
+              - rows with the same value of 'column 48' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 53' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 64' carry one label (99%, by chance 63%): the value names the subject behind the row
+              - rows with the same value of 'column 67' carry one label (99%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 72' carry one label (100%, by chance 73%): the value names the subject behind the row
+              - rows with the same value of 'column 73' carry one label (100%, by chance 70%): the value names the subject behind the row
+              - rows with the same value of 'column 74' carry one label (100%, by chance 70%): the value names the subject behind the row
+              - rows with the same value of 'column 77' carry one label (100%, by chance 69%): the value names the subject behind the row
+              - rows with the same value of 'column 78' carry one label (99%, by chance 62%): the value names the subject behind the row
+              - rows with the same value of 'column 79' carry one label (100%, by chance 67%): the value names the subject behind the row
+              - rows with the same value of 'column 89' carry one label (99%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 101' carry one label (100%, by chance 72%): the value names the subject behind the row
+              - rows with the same value of 'column 102' carry one label (100%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 103' carry one label (100%, by chance 66%): the value names the subject behind the row
+              - rows with the same value of 'column 104' carry one label (100%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 105' carry one label (100%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 107' carry one label (98%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 108' carry one label (100%, by chance 60%): the value names the subject behind the row
+              - rows with the same value of 'column 109' carry one label (100%, by chance 62%): the value names the subject behind the row
+              - rows with the same value of 'column 110' carry one label (100%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 113' carry one label (99%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 114' carry one label (98%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 116' carry one label (99%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 120' carry one label (99%, by chance 67%): the value names the subject behind the row
+              - rows with the same value of 'column 121' carry one label (98%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 127' carry one label (99%, by chance 64%): the value names the subject behind the row
+              - rows with the same value of 'column 134' carry one label (100%, by chance 68%): the value names the subject behind the row
+              - rows with the same value of 'column 143' carry one label (100%, by chance 59%): the value names the subject behind the row
+              - rows with the same value of 'column 150' carry one label (99%, by chance 65%): the value names the subject behind the row
+              - rows with the same value of 'column 158' carry one label (99%, by chance 69%): the value names the subject behind the row
 too trivial   26_optdigits
-              - column 36 alone separates the remaining anomalies (AUC 0.96)
+              - column 'column 36' alone separates the remaining anomalies (AUC 0.96)
 too small     27_PageBlocks
               - 98 test anomalies (needs 100)
 too trivial   28_pendigits
@@ -41,6 +105,9 @@ too trivial   28_pendigits
               - the anomalies form one tight cluster (spread 0.45 of that of the normals): results speak for one kind of anomaly
 too small     29_Pima
               - 200 held-out normals (needs 800)
+too trivial   2_annthyroid
+              - column 'column 1' alone separates the remaining anomalies (AUC 0.99)
+              - rows with the same value of 'column 1' carry one label (99%, by chance 67%): the value names the subject behind the row
 usable        30_satellite
 too trivial   31_satimage-2
               - 100% of the anomalies are caught by a simple rarity rule
@@ -51,6 +118,8 @@ too trivial   32_shuttle
 too trivial   33_skin
               - principal component 1 alone separates the remaining anomalies (AUC 0.97)
               - the anomalies form one tight cluster (spread 0.46 of that of the normals): results speak for one kind of anomaly
+too small     34_smtp
+              - 3 test anomalies (needs 100)
 usable        35_SpamBase
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
 too small     36_speech
@@ -63,9 +132,12 @@ too small     37_Stamps
 too trivial   38_thyroid
               - 90% of the anomalies are caught by a simple rarity rule
               - 9 test anomalies (needs 100)
+              - rows with the same value of 'column 5' carry one label (100%, by chance 73%): the value names the subject behind the row
 too small     39_vertebral
               - 84 held-out normals (needs 800)
               - 29 test anomalies (needs 100)
+usable        3_backdoor
+              - 76% of the anomalies carry a category value that no normal has
 too small     40_vowels
               - 563 held-out normals (needs 800)
               - 30 test anomalies (needs 100)
@@ -93,10 +165,22 @@ too small     46_WPBC
               - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
 too small     47_yeast
               - 389 held-out normals (needs 800)
+too trivial   4_breastw
+              - principal component 0 alone separates the remaining anomalies (AUC 0.98)
+              - column 'column 1' alone separates the remaining anomalies (AUC 0.95)
+              - 86 held-out normals (needs 800)
+              - 43 test anomalies (needs 100)
+              - the rarity rule cannot flag anything here (small or discrete data); easy anomalies are not measured
+              - the easy share depends on the cutoff: 0% at half, 72% at double
+              - 86% of the anomalies carry a category value that no normal has
+usable        5_campaign
 too small     6_cardio
               - 659 held-out normals (needs 800)
-              - 54 test anomalies (needs 100)
+              - 53 test anomalies (needs 100)
               - the easy share depends on the cutoff: 0% at half, 82% at double
+too small     7_Cardiotocography
+              - 659 held-out normals (needs 800)
 usable        8_celeba
+usable        9_census
 SAME DATA     30_satellite and 31_satimage-2 share 100% of the smaller table's rows
-8 of 35 usable
+13 of 47 usable

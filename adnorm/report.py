@@ -115,6 +115,8 @@ def html_report(task, name="dataset", removed=None, back=None):
     if own:
         from .cli import split_findings
         s += f"<section><h2>The file's own training and test split</h2>{_list(split_findings(own) or ['No problem found.'])}</section>"
+    e = R["errors"]
+    s += f'<section><h2>Errors in the data: {e["share"]:.0%}</h2><p class="sub">The largest of three shares, measured on the data as it came.</p>' + _table(["Error", "Share"], [("Test normals with a copy in training, after a plain random split", f"{e['leak']:.1%}"), ("Anomalies identical to a normal row", f"{e['conflict']:.1%}"), ("Anomalies that repeat another anomaly", f"{e['repeat']:.1%}")], (1,)) + "</section>"
     s += f'<section><h2>What was removed</h2>{steps}' + (f"<p>{R['removed']['other_labels']:,} rows with other labels were left out before.</p>" if R["removed"].get("other_labels") else "") + (f'<p><a href="{escape(removed, quote=True)}">List of the removed rows</a></p>' if removed else "")
     drop = [("constant", "constant_columns"), ("copies of another column", "copied_columns"), ("identifiers", "id_columns"), ("give the label away", "leak_columns"), ("used for the split", "split_column")]; cols = R.get("columns") or []
     drop = [f"{w}: " + ", ".join(cols[j] if j < len(cols) else f"column {j}" for j in R["removed"][k][:20]) + (f" and {len(R['removed'][k]) - 20} more" if len(R["removed"][k]) > 20 else "") for w, k in drop if R["removed"].get(k)]
